@@ -2,6 +2,7 @@ import React from 'react';
 import { useCart } from '../context/CartContext';
 import { X, Trash2, Plus, Minus, ShoppingBag, ArrowRight, Truck } from 'lucide-react';
 import { formatPKR } from '../utils/format';
+import { getPrimaryProductImage } from '../utils/media';
 
 interface CartDrawerProps {
   onNavigate: (page: string, data?: any) => void;
@@ -119,7 +120,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ onNavigate }) => {
                   className="w-20 h-24 bg-stone-100 border border-stone-200 overflow-hidden shrink-0 cursor-pointer"
                 >
                   <img
-                    src={item.product.images[0]}
+                    src={getPrimaryProductImage(item.product.images)}
                     alt={item.product.name}
                     className="w-full h-full object-cover object-center"
                   />

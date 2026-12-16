@@ -71,6 +71,65 @@ export const apiClient = {
     }
   },
 
+  // 1b. Permanent MP4 Video Upload via binary stream (avoids base64 bloat and tracks progress)
+  async uploadVideo(
+    file: File | Blob,
+    filename?: string,
+    onProgress?: (percent: number) => void
+  ): Promise<{ success: boolean; url?: string; error?: string }> {
+    try {
+      const targetName = filename || (file instanceof File ? file.name : 'product-video.mp4');
+
+      return await new Promise((resolve) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/upload', true);
+
+        const authHeaders = getAuthHeader();
+        Object.entries(authHeaders).forEach(([k, v]) => {
+          xhr.setRequestHeader(k, v);
+        });
+        xhr.setRequestHeader('Content-Type', 'video/mp4');
+        xhr.setRequestHeader('x-file-name', encodeURIComponent(targetName));
+
+        if (xhr.upload && onProgress) {
+          xhr.upload.onprogress = (event) => {
+            if (event.lengthComputable && event.total > 0) {
+              onProgress(Math.round((event.loaded / event.total) * 100));
+            }
+          };
+        }
+
+        xhr.onload = () => {
+          try {
+            const data = JSON.parse(xhr.responseText || '{}');
+            if (xhr.status >= 200 && xhr.status < 300 && data.url) {
+              resolve({ success: true, url: data.url });
+            } else {
+              const errMsg =
+                data.error ||
+                data.message ||
+                (xhr.status === 401
+                  ? 'Administrator authentication required'
+                  : `Server error (HTTP ${xhr.status})`);
+              resolve({ success: false, error: errMsg });
+            }
+          } catch {
+            resolve({ success: false, error: `Upload failed (HTTP ${xhr.status})` });
+          }
+        };
+
+        xhr.onerror = () => {
+          resolve({ success: false, error: 'Network error during video upload' });
+        };
+
+        xhr.send(file);
+      });
+    } catch (e: any) {
+      console.error('API uploadVideo error:', e);
+      return { success: false, error: e.message || 'Network error during video upload' };
+    }
+  },
+
   // 2. Homepage Content
   async getHomepage(): Promise<HomepageContent | null> {
     try {

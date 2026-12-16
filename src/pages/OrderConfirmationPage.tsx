@@ -1,6 +1,7 @@
 import React from 'react';
 import { Order } from '../types';
 import { formatPKR } from '../utils/format';
+import { getPrimaryProductImage } from '../utils/media';
 import { CheckCircle2, Truck, Package, MessageSquare, ArrowRight, Printer } from 'lucide-react';
 
 interface OrderConfirmationPageProps {
@@ -88,7 +89,7 @@ export const OrderConfirmationPage: React.FC<OrderConfirmationPageProps> = ({
                 <div key={item.id} className="py-3 flex items-start justify-between gap-4 text-xs">
                   <div className="flex items-start gap-3">
                     <img
-                      src={item.product.images[0]}
+                      src={getPrimaryProductImage(item.product.images)}
                       alt={item.product.name}
                       className="w-14 h-16 object-cover border border-stone-200 bg-stone-100 shrink-0"
                     />

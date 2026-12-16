@@ -3,6 +3,7 @@ import { Product } from '../types';
 import { formatPKR } from '../utils/format';
 import { useCart } from '../context/CartContext';
 import { ShoppingBag, Eye, Star } from 'lucide-react';
+import { getPrimaryProductImage, getSecondaryProductImage } from '../utils/media';
 
 interface ProductCardProps {
   product: Product;
@@ -18,8 +19,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   const [isHovered, setIsHovered] = useState(false);
   const { addToCart } = useCart();
 
-  const primaryImage = product.images[0];
-  const hoverImage = product.images[1] || product.images[0];
+  const primaryImage = getPrimaryProductImage(product.images);
+  const hoverImage = getSecondaryProductImage(product.images) || primaryImage;
+  const hasDistinctHoverImage = Boolean(hoverImage && hoverImage !== primaryImage);
 
   const isOnSale = Boolean(product.isSale) || (typeof product.salePrice === 'number' && product.salePrice > 0 && product.salePrice < product.price);
   const displayPrice = (isOnSale && typeof product.salePrice === 'number' && product.salePrice > 0)
@@ -89,14 +91,14 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           src={primaryImage}
           alt={product.name}
           className={`w-full h-full object-cover object-center transition-all duration-700 ease-out ${
-            isHovered && product.images.length > 1
+            isHovered && hasDistinctHoverImage
               ? 'opacity-0 scale-105'
               : 'opacity-100 scale-100'
           }`}
           loading="lazy"
         />
 
-        {product.images.length > 1 && (
+        {hasDistinctHoverImage && (
           <img
             src={hoverImage}
             alt={`${product.name} alternate view`}

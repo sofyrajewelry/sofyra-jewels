@@ -111,9 +111,12 @@ function syncMediaStore(): void {
       }
     } else if (fs.existsSync(dataPath)) {
       try {
-        const buf = fs.readFileSync(dataPath);
-        record.dataBase64 = buf.toString('base64');
-        updatedStore = true;
+        const isVideoFile = /\.(mp4|webm|mov|m4v)$/i.test(filename) || record.contentType?.startsWith('video/');
+        if (!isVideoFile) {
+          const buf = fs.readFileSync(dataPath);
+          record.dataBase64 = buf.toString('base64');
+          updatedStore = true;
+        }
       } catch {}
     }
   }
@@ -140,19 +143,22 @@ function syncMediaStore(): void {
       if (!mediaStore[file]) {
         try {
           const stats = fs.statSync(dataPath);
-          const buf = fs.readFileSync(dataPath);
           const ext = path.extname(file).replace('.', '').toLowerCase();
+          const isVideoFile = ext === 'mp4' || ext === 'webm' || ext === 'mov' || ext === 'm4v';
           let ct = 'image/jpeg';
           if (ext === 'png') ct = 'image/png';
           else if (ext === 'webp') ct = 'image/webp';
           else if (ext === 'gif') ct = 'image/gif';
           else if (ext === 'svg') ct = 'image/svg+xml';
+          else if (ext === 'mp4' || ext === 'm4v') ct = 'video/mp4';
+          else if (ext === 'webm') ct = 'video/webm';
+          else if (ext === 'mov') ct = 'video/quicktime';
 
           mediaStore[file] = {
             filename: file,
             contentType: ct,
             size: stats.size,
-            dataBase64: buf.toString('base64'),
+            ...(isVideoFile ? {} : { dataBase64: fs.readFileSync(dataPath).toString('base64') }),
             createdAt: stats.birthtime.toISOString(),
             originalName: file
           };
@@ -172,19 +178,22 @@ function syncMediaStore(): void {
         try {
           fs.copyFileSync(publicPath, dataPath);
           const stats = fs.statSync(dataPath);
-          const buf = fs.readFileSync(dataPath);
           const ext = path.extname(file).replace('.', '').toLowerCase();
+          const isVideoFile = ext === 'mp4' || ext === 'webm' || ext === 'mov' || ext === 'm4v';
           let ct = 'image/jpeg';
           if (ext === 'png') ct = 'image/png';
           else if (ext === 'webp') ct = 'image/webp';
           else if (ext === 'gif') ct = 'image/gif';
           else if (ext === 'svg') ct = 'image/svg+xml';
+          else if (ext === 'mp4' || ext === 'm4v') ct = 'video/mp4';
+          else if (ext === 'webm') ct = 'video/webm';
+          else if (ext === 'mov') ct = 'video/quicktime';
 
           mediaStore[file] = {
             filename: file,
             contentType: ct,
             size: stats.size,
-            dataBase64: buf.toString('base64'),
+            ...(isVideoFile ? {} : { dataBase64: fs.readFileSync(dataPath).toString('base64') }),
             createdAt: stats.birthtime.toISOString(),
             originalName: file
           };
@@ -208,15 +217,22 @@ app.get(['/uploads/:filename', '/api/images/:filename'], (req, res) => {
   const rawFilename = req.params.filename;
   const filename = path.basename(rawFilename); // Prevent path traversal attacks
 
+  const setMediaCacheHeaders = () => {
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('Accept-Ranges', 'bytes');
+  };
+
   // 1. Check in public/uploads
   const publicPath = path.join(UPLOADS_DIR, filename);
   if (fs.existsSync(publicPath)) {
+    setMediaCacheHeaders();
     return res.sendFile(publicPath);
   }
 
   // 2. Check in dist/uploads (production)
   const distPath = path.join(process.cwd(), 'dist', 'uploads', filename);
   if (fs.existsSync(distPath)) {
+    setMediaCacheHeaders();
     return res.sendFile(distPath);
   }
 
@@ -226,6 +242,7 @@ app.get(['/uploads/:filename', '/api/images/:filename'], (req, res) => {
     try {
       if (!fs.existsSync(publicPath)) fs.copyFileSync(dataPath, publicPath);
     } catch {}
+    setMediaCacheHeaders();
     return res.sendFile(dataPath);
   }
 
@@ -239,7 +256,7 @@ app.get(['/uploads/:filename', '/api/images/:filename'], (req, res) => {
       fs.writeFileSync(publicPath, buffer);
     } catch {}
     res.setHeader('Content-Type', record.contentType || 'image/jpeg');
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    setMediaCacheHeaders();
     return res.send(buffer);
   }
 
@@ -248,8 +265,8 @@ app.get(['/uploads/:filename', '/api/images/:filename'], (req, res) => {
 });
 
 // Fallback static middleware for /uploads
-app.use('/uploads', express.static(UPLOADS_DIR));
-app.use('/uploads', express.static(DATA_UPLOADS_DIR));
+app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '365d', immutable: true }));
+app.use('/uploads', express.static(DATA_UPLOADS_DIR, { maxAge: '365d', immutable: true }));
 
 // Health check endpoints FIRST
 app.get('/health', (req, res) => {
@@ -556,96 +573,146 @@ function requireAdmin(req: express.Request, res: express.Response, next: express
 // REST API ROUTES
 // ---------------------------------------------------------------------------
 
-// 1. Image Upload Endpoint (Local file system & persistent Media Store)
-app.post('/api/upload', requireAdmin, (req, res) => {
-  try {
-    const { image, filename } = req.body;
-    if (!image || typeof image !== 'string') {
-      return res.status(400).json({ error: 'Missing image data' });
-    }
-
-    // Robustly extract base64 data and mime type
-    let mimeType = 'image/jpeg';
-    let base64Data = image;
-
-    if (image.includes(';base64,')) {
-      const parts = image.split(';base64,');
-      const prefix = parts[0];
-      base64Data = parts[1];
-      const mimeMatch = prefix.match(/data:([a-zA-Z0-9\/+-]+)/);
-      if (mimeMatch) {
-        mimeType = mimeMatch[1];
-      }
-    } else if (image.startsWith('data:')) {
-      const commaIndex = image.indexOf(',');
-      if (commaIndex !== -1) {
-        base64Data = image.substring(commaIndex + 1);
-      }
-    }
-
-    // Clean whitespace and line breaks from base64 string
-    base64Data = base64Data.replace(/\s/g, '');
-    const buffer = Buffer.from(base64Data, 'base64');
-
-    if (buffer.length === 0) {
-      return res.status(400).json({ error: 'Image data is empty or invalid' });
-    }
-
-    let ext = 'jpg';
-    if (mimeType.includes('png')) ext = 'png';
-    else if (mimeType.includes('webp')) ext = 'webp';
-    else if (mimeType.includes('gif')) ext = 'gif';
-    else if (mimeType.includes('svg')) ext = 'svg';
-    else if (filename && /\.(png|jpe?g|webp|gif|svg)$/i.test(filename)) {
-      const match = filename.match(/\.(png|jpe?g|webp|gif|svg)$/i);
-      if (match) ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
-    }
-
-    const safeName = (filename ? filename.replace(/[^a-zA-Z0-9_-]/g, '') : 'img')
-      .slice(0, 20) || 'img';
-    const uniqueFilename = `sofyra-${safeName}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
-
-    // 1. Write to persistent data/uploads directory
-    const dataFilePath = path.join(DATA_UPLOADS_DIR, uniqueFilename);
-    fs.writeFileSync(dataFilePath, buffer);
-
-    // 2. Write to public/uploads directory
-    const publicFilePath = path.join(UPLOADS_DIR, uniqueFilename);
+// 1. Media Upload Endpoint (Supports JSON base64 images & raw binary MP4 videos)
+app.post(
+  '/api/upload',
+  requireAdmin,
+  express.raw({ type: ['video/mp4', 'video/*', 'application/octet-stream'], limit: '100mb' }),
+  (req, res) => {
     try {
-      fs.writeFileSync(publicFilePath, buffer);
-    } catch {}
+      let buffer: Buffer;
+      let mimeType = 'image/jpeg';
+      let rawFilename: string | undefined;
+      let isVideo = false;
+      let base64DataForStore: string | undefined;
 
-    // 3. Write to dist/uploads directory if production dist exists
-    const distUploadsDir = path.join(process.cwd(), 'dist', 'uploads');
-    if (fs.existsSync(distUploadsDir)) {
+      if (Buffer.isBuffer(req.body)) {
+        // Raw binary upload (optimized for MP4 video files without base64 bloat)
+        buffer = req.body;
+        if (buffer.length === 0) {
+          return res.status(400).json({ error: 'Uploaded video file is empty' });
+        }
+
+        const headerName = req.headers['x-file-name'];
+        if (typeof headerName === 'string' && headerName.trim()) {
+          try {
+            rawFilename = decodeURIComponent(headerName.trim());
+          } catch {
+            rawFilename = headerName.trim();
+          }
+        } else if (typeof req.query.filename === 'string') {
+          rawFilename = req.query.filename;
+        }
+
+        const contentTypeHeader = String(req.headers['content-type'] || '').toLowerCase();
+        const isMp4Signature =
+          buffer.length >= 12 && buffer.subarray(4, 8).toString('ascii') === 'ftyp';
+
+        if (!isMp4Signature && !contentTypeHeader.includes('video/mp4')) {
+          return res.status(400).json({
+            error: 'Only valid MP4 video files (.mp4) are supported for video upload.'
+          });
+        }
+
+        mimeType = 'video/mp4';
+        isVideo = true;
+      } else {
+        const { image, filename } = req.body || {};
+        rawFilename = filename;
+        if (!image || typeof image !== 'string') {
+          return res.status(400).json({ error: 'Missing media data' });
+        }
+
+        let base64Data = image;
+        if (image.includes(';base64,')) {
+          const parts = image.split(';base64,');
+          const prefix = parts[0];
+          base64Data = parts[1];
+          const mimeMatch = prefix.match(/data:([a-zA-Z0-9\/+-]+)/);
+          if (mimeMatch) {
+            mimeType = mimeMatch[1];
+          }
+        } else if (image.startsWith('data:')) {
+          const commaIndex = image.indexOf(',');
+          if (commaIndex !== -1) {
+            base64Data = image.substring(commaIndex + 1);
+          }
+        }
+
+        base64Data = base64Data.replace(/\s/g, '');
+        buffer = Buffer.from(base64Data, 'base64');
+
+        if (buffer.length === 0) {
+          return res.status(400).json({ error: 'Uploaded media data is empty or invalid' });
+        }
+
+        isVideo = mimeType.startsWith('video/') || Boolean(rawFilename && /\.mp4$/i.test(rawFilename));
+        if (!isVideo) {
+          base64DataForStore = base64Data;
+        } else {
+          mimeType = 'video/mp4';
+        }
+      }
+
+      let ext = isVideo ? 'mp4' : 'jpg';
+      if (isVideo) {
+        ext = 'mp4';
+      } else if (mimeType.includes('png')) ext = 'png';
+      else if (mimeType.includes('webp')) ext = 'webp';
+      else if (mimeType.includes('gif')) ext = 'gif';
+      else if (mimeType.includes('svg')) ext = 'svg';
+      else if (rawFilename && /\.(png|jpe?g|webp|gif|svg)$/i.test(rawFilename)) {
+        const match = rawFilename.match(/\.(png|jpe?g|webp|gif|svg)$/i);
+        if (match) ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
+      }
+
+      const baseOnly = rawFilename ? path.basename(rawFilename, path.extname(rawFilename)) : (isVideo ? 'video' : 'img');
+      const safeName = baseOnly.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20) || (isVideo ? 'video' : 'img');
+      const uniqueFilename = `sofyra-${safeName}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+
+      // 1. Write to persistent data/uploads directory
+      const dataFilePath = path.join(DATA_UPLOADS_DIR, uniqueFilename);
+      fs.writeFileSync(dataFilePath, buffer);
+
+      // 2. Write to public/uploads directory
+      const publicFilePath = path.join(UPLOADS_DIR, uniqueFilename);
       try {
-        fs.writeFileSync(path.join(distUploadsDir, uniqueFilename), buffer);
+        fs.writeFileSync(publicFilePath, buffer);
       } catch {}
+
+      // 3. Write to dist/uploads directory if production dist exists
+      const distUploadsDir = path.join(process.cwd(), 'dist', 'uploads');
+      if (fs.existsSync(distUploadsDir)) {
+        try {
+          fs.writeFileSync(path.join(distUploadsDir, uniqueFilename), buffer);
+        } catch {}
+      }
+
+      // 4. Record in persistent media_store.json (store metadata only for videos so JSON stays lightweight)
+      const mediaStore = readMediaStore();
+      mediaStore[uniqueFilename] = {
+        filename: uniqueFilename,
+        contentType: mimeType,
+        size: buffer.length,
+        ...(base64DataForStore ? { dataBase64: base64DataForStore } : {}),
+        createdAt: new Date().toISOString(),
+        originalName: rawFilename || uniqueFilename
+      };
+      writeMediaStore(mediaStore);
+
+      const mediaUrl = `/uploads/${uniqueFilename}`;
+      return res.json({
+        success: true,
+        url: mediaUrl,
+        filename: uniqueFilename,
+        mediaType: isVideo ? 'video' : 'image'
+      });
+    } catch (err: any) {
+      console.error('Media upload error:', err);
+      return res.status(500).json({ error: err.message || 'Failed to process media upload' });
     }
-
-    // 4. Record in persistent media_store.json
-    const mediaStore = readMediaStore();
-    mediaStore[uniqueFilename] = {
-      filename: uniqueFilename,
-      contentType: mimeType,
-      size: buffer.length,
-      dataBase64: base64Data,
-      createdAt: new Date().toISOString(),
-      originalName: filename || uniqueFilename
-    };
-    writeMediaStore(mediaStore);
-
-    const imageUrl = `/uploads/${uniqueFilename}`;
-    return res.json({
-      success: true,
-      url: imageUrl,
-      filename: uniqueFilename
-    });
-  } catch (err: any) {
-    console.error('Image upload error:', err);
-    return res.status(500).json({ error: err.message || 'Failed to process image upload' });
   }
-});
+);
 
 // 2. Homepage Content
 app.get('/api/homepage', (req, res) => {

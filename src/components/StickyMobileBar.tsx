@@ -1,6 +1,7 @@
 import React from 'react';
 import { Product } from '../types';
 import { formatPKR } from '../utils/format';
+import { getPrimaryProductImage } from '../utils/media';
 import { ShoppingBag } from 'lucide-react';
 
 interface StickyMobileBarProps {
@@ -24,7 +25,7 @@ export const StickyMobileBar: React.FC<StickyMobileBarProps> = ({
         {/* Thumbnail & Title */}
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <img
-            src={product.images[0]}
+            src={getPrimaryProductImage(product.images)}
             alt={product.name}
             className="w-10 h-12 object-cover border border-stone-200 bg-stone-100 shrink-0"
           />

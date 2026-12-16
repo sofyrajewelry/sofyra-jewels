@@ -3,6 +3,7 @@ import { useCart } from '../context/CartContext';
 import { storageService } from '../services/storageService';
 import { Order, PaymentMethod, SiteSettings } from '../types';
 import { formatPKR } from '../utils/format';
+import { getPrimaryProductImage } from '../utils/media';
 import {
   ShieldCheck,
   Truck,
@@ -601,7 +602,7 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({ onOrderPlaced, onNav
                       <div key={item.id} className="py-3 first:pt-0 flex items-start justify-between gap-3 text-xs">
                         <div className="flex items-start gap-3">
                           <img
-                            src={item.product.images[0]}
+                            src={getPrimaryProductImage(item.product.images)}
                             alt={item.product.name}
                             className="w-12 h-14 object-cover border border-stone-200 bg-stone-100 shrink-0"
                           />

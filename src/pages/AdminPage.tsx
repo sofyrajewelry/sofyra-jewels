@@ -4,6 +4,7 @@ import { storageService } from '../services/storageService';
 import { adminAuthService, AdminUser } from '../services/adminAuthService';
 import { DEFAULT_HOMEPAGE_CONTENT, DEFAULT_ADVANTAGES_SECTION } from '../data/initialProducts';
 import { formatPKR } from '../utils/format';
+import { getPrimaryProductImage } from '../utils/media';
 import { ImageUploadField } from '../components/admin/ImageUploadField';
 import { ProductGalleryManager } from '../components/admin/ProductGalleryManager';
 import { AdvantagesManager } from '../components/admin/AdvantagesManager';
@@ -1801,7 +1802,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                         >
                           <div className="w-12 h-12 bg-white border border-stone-200 overflow-hidden shrink-0">
                             <img
-                              src={prod.images[0] || 'https://placehold.co/100'}
+                              src={getPrimaryProductImage(prod.images, 'https://placehold.co/100')}
                               alt={prod.name}
                               className="w-full h-full object-cover"
                             />
@@ -1891,7 +1892,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       <td className="py-3 px-4">
                         <div className="relative group/thumb w-14 h-14 bg-stone-100 border border-stone-200 overflow-hidden shrink-0">
                           <img
-                            src={prod.images?.[0] || 'https://images.unsplash.com/photo-1605100804763-247f67b3557e?q=85&w=200&auto=format&fit=crop'}
+                            src={getPrimaryProductImage(prod.images, 'https://images.unsplash.com/photo-1605100804763-247f67b3557e?q=85&w=200&auto=format&fit=crop')}
                             alt={prod.name}
                             className="w-full h-full object-cover"
                           />
@@ -3368,10 +3369,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   Quick Photo Manager
                 </span>
                 <h3 className="text-base font-medium uppercase tracking-wider text-black mt-1">
-                  Photos for {quickImageProduct.name}
+                  Photos &amp; Videos for {quickImageProduct.name}
                 </h3>
                 <p className="text-xs text-stone-500 font-light mt-0.5">
-                  Select which photo is the primary cover image (displayed in <strong>BEST SELLERS</strong> on the homepage), upload new photos, or replace existing ones.
+                  Upload photos or MP4 videos, select the primary cover image (displayed in <strong>BEST SELLERS</strong> on the homepage), reorder, or replace existing media.
                 </p>
               </div>
               <button

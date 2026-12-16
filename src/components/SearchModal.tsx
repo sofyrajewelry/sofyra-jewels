@@ -3,6 +3,7 @@ import { useCart } from '../context/CartContext';
 import { Product } from '../types';
 import { Search, X, ArrowRight, Sparkles } from 'lucide-react';
 import { formatPKR } from '../utils/format';
+import { getPrimaryProductImage } from '../utils/media';
 
 interface SearchModalProps {
   products: Product[];
@@ -149,7 +150,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({ products, onNavigate }
                 >
                   <div className="flex items-center gap-4">
                     <img
-                      src={p.images[0]}
+                      src={getPrimaryProductImage(p.images)}
                       alt={p.name}
                       className="w-12 h-14 object-cover bg-stone-100 border border-stone-200 shrink-0"
                     />

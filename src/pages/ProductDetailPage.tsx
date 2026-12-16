@@ -24,8 +24,13 @@ import {
   X,
   CreditCard,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Play,
+  Pause,
+  Volume2,
+  VolumeX
 } from 'lucide-react';
+import { isVideoUrl } from '../utils/media';
 
 interface ProductDetailPageProps {
   product: Product;
@@ -54,6 +59,8 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   const [copiedLink, setCopiedLink] = useState(false);
   const [showStickyBar, setShowStickyBar] = useState(false);
   const [isZoomOpen, setIsZoomOpen] = useState(false);
+  const [isVideoPlaying, setIsVideoPlaying] = useState(false);
+  const [isVideoMuted, setIsVideoMuted] = useState(false);
 
   // Gift options state
   const [addPersonalNote, setAddPersonalNote] = useState(false);
@@ -61,6 +68,8 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   const [giftWrapOrder, setGiftWrapOrder] = useState(false);
 
   const purchaseActionRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const didSwipeRef = useRef(false);
 
   const isRing =
     (product.category || '').toLowerCase().trim() === 'rings' ||
@@ -89,7 +98,30 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
     setActiveImageIndex((prev) => (prev - 1 + product.images.length) % product.images.length);
   };
 
+  const toggleVideoPlay = async () => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (vid.paused) {
+      try {
+        await vid.play();
+        setIsVideoPlaying(true);
+      } catch {
+        // Fallback if browser requires muted playback on gesture
+        vid.muted = true;
+        setIsVideoMuted(true);
+        try {
+          await vid.play();
+          setIsVideoPlaying(true);
+        } catch {}
+      }
+    } else {
+      vid.pause();
+      setIsVideoPlaying(false);
+    }
+  };
+
   const onTouchStart = (e: React.TouchEvent) => {
+    didSwipeRef.current = false;
     touchEndX.current = null;
     touchEndY.current = null;
     touchStartX.current = e.targetTouches[0].clientX;
@@ -108,6 +140,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
 
     // Dominant horizontal swipe
     if (Math.abs(distanceX) > Math.abs(distanceY) && Math.abs(distanceX) > minSwipeDistance) {
+      didSwipeRef.current = true;
       if (distanceX > 0) {
         handleNextImage(); // Swiped left -> next
       } else {
@@ -121,10 +154,19 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
     touchEndY.current = null;
   };
 
+  // Pause video when switching slides
+  useEffect(() => {
+    setIsVideoPlaying(false);
+    if (videoRef.current && !videoRef.current.paused) {
+      videoRef.current.pause();
+    }
+  }, [activeImageIndex, product.id]);
+
   // Initialize variant defaults and scroll to top on product change
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' as any });
     setActiveImageIndex(0);
+    setIsVideoPlaying(false);
     setQuantity(1);
     setAddPersonalNote(false);
     setPersonalNoteText('');
@@ -348,105 +390,218 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-10">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-16">
           
-          {/* LEFT: 1. PRODUCT IMAGES */}
+          {/* LEFT: 1. PRODUCT IMAGES & VIDEOS */}
           <div className="lg:col-span-7 flex flex-col-reverse sm:flex-row gap-4">
             
             {/* Thumbnail selector */}
             {product.images && product.images.length > 1 && (
               <div className="flex sm:flex-col gap-3 overflow-x-auto sm:overflow-visible pb-2 sm:pb-0 shrink-0">
-                {product.images.map((img, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => setActiveImageIndex(idx)}
-                    className={`w-16 h-20 sm:w-20 sm:h-24 border overflow-hidden transition-all duration-200 cursor-pointer bg-stone-50 shrink-0 ${
-                      activeImageIndex === idx
-                        ? 'border-black ring-1 ring-black'
-                        : 'border-stone-200 opacity-60 hover:opacity-100'
-                    }`}
-                  >
-                    <img
-                      src={img}
-                      alt={`${product.name} preview ${idx + 1}`}
-                      className="w-full h-full object-cover"
-                    />
-                  </button>
-                ))}
+                {product.images.map((mediaUrl, idx) => {
+                  const isVideoThumb = isVideoUrl(mediaUrl);
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => setActiveImageIndex(idx)}
+                      aria-label={isVideoThumb ? `View product video ${idx + 1}` : `View product photo ${idx + 1}`}
+                      className={`relative w-16 h-20 sm:w-20 sm:h-24 border overflow-hidden transition-all duration-200 cursor-pointer bg-stone-50 shrink-0 ${
+                        activeImageIndex === idx
+                          ? 'border-black ring-1 ring-black'
+                          : 'border-stone-200 opacity-70 hover:opacity-100'
+                      }`}
+                    >
+                      {isVideoThumb ? (
+                        <>
+                          <video
+                            src={`${mediaUrl}#t=0.1`}
+                            preload="metadata"
+                            muted
+                            playsInline
+                            className="w-full h-full object-cover bg-stone-900 pointer-events-none"
+                          />
+                          <span className="absolute inset-0 flex items-center justify-center bg-black/25 pointer-events-none">
+                            <span className="w-7 h-7 rounded-full bg-black/80 text-white flex items-center justify-center shadow-sm border border-white/30">
+                              <Play className="w-3.5 h-3.5 fill-white ml-0.5" />
+                            </span>
+                          </span>
+                        </>
+                      ) : (
+                        <img
+                          src={mediaUrl}
+                          alt={`${product.name} preview ${idx + 1}`}
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             )}
 
-            {/* Main Stage Image with Mobile Swipe */}
-            <div 
-              className="relative flex-1 aspect-4/5 sm:aspect-square md:aspect-4/5 bg-stone-50 border border-stone-200 overflow-hidden group touch-pan-y select-none"
-              onTouchStart={onTouchStart}
-              onTouchMove={onTouchMove}
-              onTouchEnd={onTouchEnd}
-            >
-              <img
-                src={product.images[activeImageIndex] || product.images[0]}
-                alt={product.name}
-                className="w-full h-full object-cover object-center transition-transform duration-700 group-hover:scale-105 cursor-zoom-in"
-                onClick={() => setIsZoomOpen(true)}
-                draggable={false}
-              />
+            {/* Main Stage Photo or Video with Mobile Swipe */}
+            {(() => {
+              const activeMediaUrl = product.images[activeImageIndex] || product.images[0];
+              const isActiveVideo = isVideoUrl(activeMediaUrl);
 
-              {/* Mobile Previous / Next Arrow Controls */}
-              {product.images && product.images.length > 1 && (
-                <>
+              return (
+                <div
+                  className="relative flex-1 aspect-4/5 sm:aspect-square md:aspect-4/5 bg-stone-50 border border-stone-200 overflow-hidden group touch-pan-y select-none"
+                  onTouchStart={onTouchStart}
+                  onTouchMove={onTouchMove}
+                  onTouchEnd={onTouchEnd}
+                >
+                  {isActiveVideo ? (
+                    <>
+                      <video
+                        ref={videoRef}
+                        key={activeMediaUrl}
+                        src={activeMediaUrl}
+                        preload="metadata"
+                        playsInline
+                        loop
+                        muted={isVideoMuted}
+                        onPlay={() => setIsVideoPlaying(true)}
+                        onPause={() => setIsVideoPlaying(false)}
+                        onEnded={() => setIsVideoPlaying(false)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (didSwipeRef.current) {
+                            didSwipeRef.current = false;
+                            return;
+                          }
+                          toggleVideoPlay();
+                        }}
+                        className="w-full h-full object-cover object-center bg-black cursor-pointer"
+                      />
+
+                      {/* Clear Play / Pause Tap Overlay */}
+                      {!isVideoPlaying ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleVideoPlay();
+                          }}
+                          aria-label="Play product video"
+                          className="absolute inset-0 flex items-center justify-center bg-black/20 hover:bg-black/30 transition-colors cursor-pointer z-10"
+                        >
+                          <span className="w-16 h-16 rounded-full bg-black/80 backdrop-blur-xs border border-white/40 text-white flex items-center justify-center shadow-lg hover:scale-105 transition-transform">
+                            <Play className="w-7 h-7 fill-white ml-1" />
+                          </span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleVideoPlay();
+                          }}
+                          aria-label="Pause product video"
+                          className="absolute bottom-3 left-3 z-20 px-2.5 py-1.5 rounded-full bg-black/70 backdrop-blur-xs border border-white/20 text-white text-[10px] tracking-wider uppercase font-medium inline-flex items-center gap-1.5 hover:bg-black cursor-pointer transition-colors"
+                        >
+                          <Pause className="w-3 h-3 fill-white" />
+                          <span>Pause</span>
+                        </button>
+                      )}
+
+                      {/* Mute / Unmute Toggle */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const nextMuted = !isVideoMuted;
+                          setIsVideoMuted(nextMuted);
+                          if (videoRef.current) {
+                            videoRef.current.muted = nextMuted;
+                          }
+                        }}
+                        aria-label={isVideoMuted ? 'Unmute video' : 'Mute video'}
+                        className="absolute bottom-3 left-24 z-20 w-8 h-8 rounded-full bg-black/70 backdrop-blur-xs border border-white/20 text-white flex items-center justify-center hover:bg-black cursor-pointer transition-colors"
+                      >
+                        {isVideoMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                      </button>
+                    </>
+                  ) : (
+                    <img
+                      src={activeMediaUrl}
+                      alt={product.name}
+                      className="w-full h-full object-cover object-center transition-transform duration-700 group-hover:scale-105 cursor-zoom-in"
+                      onClick={() => {
+                        if (didSwipeRef.current) {
+                          didSwipeRef.current = false;
+                          return;
+                        }
+                        setIsZoomOpen(true);
+                      }}
+                      draggable={false}
+                    />
+                  )}
+
+                  {/* Mobile Previous / Next Arrow Controls */}
+                  {product.images && product.images.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handlePrevImage();
+                        }}
+                        className="absolute left-2.5 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-white/90 backdrop-blur-xs border border-stone-200 text-stone-800 flex items-center justify-center sm:hidden shadow-sm active:scale-95 transition-all cursor-pointer"
+                        aria-label="Previous media"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleNextImage();
+                        }}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-white/90 backdrop-blur-xs border border-stone-200 text-stone-800 flex items-center justify-center sm:hidden shadow-sm active:scale-95 transition-all cursor-pointer"
+                        aria-label="Next media"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+
+                      {/* Media Counter Badge for Mobile */}
+                      <div className="absolute bottom-3 right-3 z-20 sm:hidden px-2.5 py-1 bg-black/70 backdrop-blur-xs text-white text-[10px] tracking-wider rounded-full font-medium pointer-events-none shadow-xs">
+                        {activeImageIndex + 1} / {product.images.length}
+                      </div>
+                    </>
+                  )}
+
+                  {/* Zoom / Fullscreen Trigger Button */}
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      handlePrevImage();
+                      if (videoRef.current && !videoRef.current.paused) {
+                        videoRef.current.pause();
+                      }
+                      setIsZoomOpen(true);
                     }}
-                    className="absolute left-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/90 backdrop-blur-xs border border-stone-200 text-stone-800 flex items-center justify-center sm:hidden shadow-sm active:scale-95 transition-all cursor-pointer"
-                    aria-label="Previous image"
+                    className="absolute top-4 right-4 z-20 w-9 h-9 rounded-full bg-white/90 backdrop-blur-xs border border-stone-200 text-stone-700 flex items-center justify-center opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity hover:bg-white hover:text-black cursor-pointer"
+                    aria-label={isActiveVideo ? 'Expand video' : 'Expand image'}
                   >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleNextImage();
-                    }}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/90 backdrop-blur-xs border border-stone-200 text-stone-800 flex items-center justify-center sm:hidden shadow-sm active:scale-95 transition-all cursor-pointer"
-                    aria-label="Next image"
-                  >
-                    <ChevronRight className="w-4 h-4" />
+                    <Maximize2 className="w-4 h-4" />
                   </button>
 
-                  {/* Image Counter Badge for Mobile */}
-                  <div className="absolute bottom-3 right-3 sm:hidden px-2.5 py-1 bg-black/70 backdrop-blur-xs text-white text-[10px] tracking-wider rounded-full font-medium pointer-events-none shadow-xs">
-                    {activeImageIndex + 1} / {product.images.length}
+                  {/* Badges */}
+                  <div className="absolute top-4 left-4 z-20 flex flex-col gap-2 pointer-events-none">
+                    {product.isNew && (
+                      <span className="px-3 py-1 bg-black text-white text-[10px] tracking-[0.25em] uppercase font-medium">
+                        NEW
+                      </span>
+                    )}
+                    {isOnSale && (
+                      <span className="px-3 py-1 bg-[#B8860B] text-white text-[10px] tracking-[0.2em] uppercase font-medium">
+                        {discountPct ? `SAVE ${discountPct}%` : 'SALE'}
+                      </span>
+                    )}
                   </div>
-                </>
-              )}
-
-              {/* Zoom Trigger Button */}
-              <button
-                type="button"
-                onClick={() => setIsZoomOpen(true)}
-                className="absolute top-4 right-4 w-9 h-9 rounded-full bg-white/90 backdrop-blur-xs border border-stone-200 text-stone-700 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-white hover:text-black cursor-pointer"
-                aria-label="Expand image"
-              >
-                <Maximize2 className="w-4 h-4" />
-              </button>
-
-              {/* Badges */}
-              <div className="absolute top-4 left-4 flex flex-col gap-2 pointer-events-none">
-                {product.isNew && (
-                  <span className="px-3 py-1 bg-black text-white text-[10px] tracking-[0.25em] uppercase font-medium">
-                    NEW
-                  </span>
-                )}
-                {isOnSale && (
-                  <span className="px-3 py-1 bg-[#B8860B] text-white text-[10px] tracking-[0.2em] uppercase font-medium">
-                    {discountPct ? `SAVE ${discountPct}%` : 'SALE'}
-                  </span>
-                )}
-              </div>
-            </div>
+                </div>
+              );
+            })()}
 
           </div>
 
@@ -1034,11 +1189,28 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
             <X className="w-8 h-8" />
           </button>
           <div className="max-w-4xl max-h-[85vh] overflow-hidden">
-            <img
-              src={product.images[activeImageIndex] || product.images[0]}
-              alt={product.name}
-              className="w-full h-full object-contain"
-            />
+            {(() => {
+              const modalMediaUrl = product.images[activeImageIndex] || product.images[0];
+              if (isVideoUrl(modalMediaUrl)) {
+                return (
+                  <video
+                    src={modalMediaUrl}
+                    controls
+                    autoPlay
+                    playsInline
+                    muted={isVideoMuted}
+                    className="w-full max-h-[85vh] object-contain bg-black"
+                  />
+                );
+              }
+              return (
+                <img
+                  src={modalMediaUrl}
+                  alt={product.name}
+                  className="w-full h-full object-contain"
+                />
+              );
+            })()}
           </div>
         </div>
       )}
