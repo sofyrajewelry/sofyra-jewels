@@ -44,7 +44,8 @@ export const SiteSettingsManager: React.FC<SiteSettingsManagerProps> = ({
         ...current,
         ...form,
         codShippingFee: codFeeVal,
-        whatsappButton: current.whatsappButton || form.whatsappButton
+        whatsappButton: current.whatsappButton || form.whatsappButton,
+        saleCountdown: current.saleCountdown || form.saleCountdown
       };
       await storageService.saveSiteSettings(merged);
       onSiteSettingsUpdated(merged);

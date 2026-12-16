@@ -16,6 +16,7 @@ import { Footer } from './components/Footer';
 import { CartDrawer } from './components/CartDrawer';
 import { SearchModal } from './components/SearchModal';
 import { FloatingWhatsAppButton } from './components/FloatingWhatsAppButton';
+import { SaleCountdownBanner } from './components/SaleCountdownBanner';
 
 // Pages
 import { ProductDetailPage } from './pages/ProductDetailPage';
@@ -352,8 +353,15 @@ export default function App() {
     <CartProvider>
       <div className="min-h-screen bg-[#FAF9F6] text-[#111111] flex flex-col font-sans selection:bg-stone-200 selection:text-black">
         
-        {/* Persistent Luxury Header & Navigation */}
-        <Header onNavigate={handleNavigate} currentPage={currentPage} />
+        {/* Persistent Luxury Header & Navigation (hidden on Shopify-style Checkout) */}
+        {currentPage !== 'checkout' && (
+          <Header onNavigate={handleNavigate} currentPage={currentPage} />
+        )}
+
+        {/* Subtle Genuine Sale Countdown Strip (renders only when scheduled sale is active) */}
+        {currentPage !== 'admin' && currentPage !== 'auth' && currentPage !== 'checkout' && (
+          <SaleCountdownBanner siteSettings={siteSettings} />
+        )}
 
         {/* Global Drawers & Modals */}
         <CartDrawer onNavigate={handleNavigate} />
@@ -534,7 +542,7 @@ export default function App() {
         </main>
 
         {/* Persistent Dark Luxury Footer */}
-        {currentPage !== 'admin' && currentPage !== 'auth' && (
+        {currentPage !== 'admin' && currentPage !== 'auth' && currentPage !== 'checkout' && (
           <Footer onNavigate={handleNavigate} />
         )}
 

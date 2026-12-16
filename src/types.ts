@@ -207,6 +207,15 @@ export interface WhySofyraBenefit {
   icon: string;
 }
 
+export interface SaleCountdownConfig {
+  enabled: boolean;
+  title: string;
+  discountCode: string;
+  discountPercentage: number;
+  startAt: string; // ISO-8601 UTC timestamp derived from PKT (+05:00) schedule
+  endAt: string;   // ISO-8601 UTC timestamp derived from PKT (+05:00) schedule
+}
+
 export interface SiteSettings {
   whySofyra: {
     tagline: string;
@@ -228,6 +237,7 @@ export interface SiteSettings {
   whatsappButton?: WhatsAppSettings;
   codEnabled?: boolean;
   codShippingFee?: number;
+  saleCountdown?: SaleCountdownConfig;
 }
 
 export interface Advantage {
@@ -332,6 +342,10 @@ export interface DiscountCode {
   code: string;
   percentage: number;
   enabled: boolean;
+  active?: boolean;
   description?: string;
+  startsAt?: string;
+  endsAt?: string;
+  isSaleCountdown?: boolean;
   createdAt?: string;
 }

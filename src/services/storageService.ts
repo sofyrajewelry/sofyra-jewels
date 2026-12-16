@@ -2,6 +2,7 @@ import { Product, Order, CustomerReview, ProductCategory, HomepageContent, Categ
 import { INITIAL_PRODUCTS, INITIAL_REVIEWS, DEFAULT_HOMEPAGE_CONTENT, DEFAULT_CATEGORIES, DEFAULT_WORN_BY_YOU, DEFAULT_CONTACT_INFO, DEFAULT_SITE_SETTINGS } from '../data/initialProducts';
 import { adminAuthService } from './adminAuthService';
 import { apiClient } from './apiClient';
+import { validateDiscountAgainstStore } from '../utils/saleCountdown';
 
 const PRODUCTS_KEY = 'sofyra_products_v1';
 const ORDERS_KEY = 'sofyra_orders_v1';
@@ -889,7 +890,11 @@ export const storageService = {
           ...serverSettings,
           codShippingFee: typeof serverSettings.codShippingFee === 'number' && !isNaN(serverSettings.codShippingFee)
             ? serverSettings.codShippingFee
-            : (DEFAULT_SITE_SETTINGS.codShippingFee ?? 260)
+            : (DEFAULT_SITE_SETTINGS.codShippingFee ?? 260),
+          saleCountdown: {
+            ...DEFAULT_SITE_SETTINGS.saleCountdown!,
+            ...(serverSettings.saleCountdown || {})
+          }
         };
         cachedSiteSettings = mergedSettings;
         try {
@@ -917,7 +922,11 @@ export const storageService = {
             ...parsed,
             codShippingFee: typeof parsed.codShippingFee === 'number' && !isNaN(parsed.codShippingFee)
               ? parsed.codShippingFee
-              : (DEFAULT_SITE_SETTINGS.codShippingFee ?? 260)
+              : (DEFAULT_SITE_SETTINGS.codShippingFee ?? 260),
+            saleCountdown: {
+              ...DEFAULT_SITE_SETTINGS.saleCountdown!,
+              ...(parsed.saleCountdown || {})
+            }
           };
           return cachedSiteSettings;
         }
@@ -936,7 +945,10 @@ export const storageService = {
     } catch (e) {
       console.error(e);
     }
-    await apiClient.saveSiteSettings(settings);
+    const res = await apiClient.saveSiteSettings(settings);
+    if (!res.success) {
+      throw new Error(res.error || 'Failed to save site settings on server');
+    }
     return settings;
   },
 
@@ -966,11 +978,19 @@ export const storageService = {
     try {
       const serverDiscounts = await apiClient.getDiscounts();
       if (Array.isArray(serverDiscounts)) {
-        cachedDiscounts = serverDiscounts;
+        const normalized = serverDiscounts.map((d: any) => {
+          const isEnabled = d.enabled !== false && d.active !== false;
+          return {
+            ...d,
+            enabled: isEnabled,
+            active: isEnabled
+          };
+        });
+        cachedDiscounts = normalized;
         try {
-          localStorage.setItem(DISCOUNTS_KEY, JSON.stringify(serverDiscounts));
+          localStorage.setItem(DISCOUNTS_KEY, JSON.stringify(normalized));
         } catch {}
-        return serverDiscounts;
+        return normalized;
       }
     } catch (e) {
       console.warn('Failed to fetch discounts from server', e);
@@ -985,13 +1005,21 @@ export const storageService = {
       if (stored) {
         const parsed = JSON.parse(stored);
         if (Array.isArray(parsed)) {
-          cachedDiscounts = parsed;
-          return parsed;
+          const normalized = parsed.map((d: any) => {
+            const isEnabled = d.enabled !== false && d.active !== false;
+            return {
+              ...d,
+              enabled: isEnabled,
+              active: isEnabled
+            };
+          });
+          cachedDiscounts = normalized;
+          return normalized;
         }
       }
     } catch {}
-    cachedDiscounts = INITIAL_DISCOUNTS;
-    return INITIAL_DISCOUNTS;
+    cachedDiscounts = INITIAL_DISCOUNTS.map(d => ({ ...d, active: d.enabled !== false }));
+    return cachedDiscounts;
   },
 
   async validateDiscount(code: string, subtotal: number): Promise<{ valid: boolean; code?: string; percentage?: number; discountAmount?: number; error?: string }> {
@@ -1004,34 +1032,39 @@ export const storageService = {
       return result;
     } catch {
       // Fallback local validation
-      const discounts = this.getDiscounts();
-      const clean = code.trim().toUpperCase();
-      const matched = discounts.find(d => d.code.toUpperCase() === clean && d.enabled !== false);
-      if (matched) {
-        const percentage = matched.percentage || 10;
-        const discountAmount = Math.round((subtotal * percentage) / 100);
-        return {
-          valid: true,
-          code: matched.code,
-          percentage,
-          discountAmount
-        };
-      }
-      return { valid: false, error: 'Invalid or expired discount code' };
+      return validateDiscountAgainstStore({
+        code,
+        subtotal,
+        discounts: this.getDiscounts(),
+        saleCountdown: this.getSiteSettings().saleCountdown
+      });
     }
   },
 
-  saveAllDiscounts(discounts: DiscountCode[]): DiscountCode[] {
+  async saveAllDiscounts(discounts: DiscountCode[]): Promise<DiscountCode[]> {
     this.assertAdminPermission('manage discount codes');
-    cachedDiscounts = discounts;
+    const normalized = discounts.map(d => {
+      const isEnabled = d.enabled !== false && d.active !== false;
+      return {
+        ...d,
+        id: d.id || `disc-${d.code.toLowerCase().replace(/[^a-z0-9]/g, '')}-${Date.now()}`,
+        code: d.code.trim().toUpperCase(),
+        enabled: isEnabled,
+        active: isEnabled
+      };
+    });
+    cachedDiscounts = normalized;
     try {
-      localStorage.setItem(DISCOUNTS_KEY, JSON.stringify(discounts));
+      localStorage.setItem(DISCOUNTS_KEY, JSON.stringify(normalized));
       window.dispatchEvent(new CustomEvent('sofyra:discounts-updated'));
     } catch (e) {
       console.error(e);
     }
-    apiClient.saveDiscounts(discounts).catch(console.error);
-    return discounts;
+    const res = await apiClient.saveDiscounts(normalized);
+    if (!res.success) {
+      throw new Error(res.error || 'Failed to save discount codes on server');
+    }
+    return normalized;
   },
 
   exportAllData(): string {

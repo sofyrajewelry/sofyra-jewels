@@ -797,8 +797,16 @@
       "prefilledMessage": "Hi! I'm interested in ordering from your store. Can you help me?"
     },
     "codEnabled": true,
-    "currency": "PKR",
-    "codShippingFee": 250
+    "codShippingFee": 250,
+    "saleCountdown": {
+      "enabled": false,
+      "title": "LIMITED TIME SALE",
+      "discountCode": "SOFYRA30",
+      "discountPercentage": 30,
+      "startAt": "",
+      "endAt": ""
+    },
+    "currency": "PKR"
   },
   "orders": [
     {
@@ -892,6 +900,7 @@
       "code": "WELCOME10",
       "percentage": 10,
       "enabled": true,
+      "active": true,
       "description": "10% off entire order"
     }
   ]

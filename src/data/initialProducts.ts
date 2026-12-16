@@ -659,7 +659,15 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
     prefilledMessage: "Hi! I'm interested in ordering from your store. Can you help me?"
   },
   codEnabled: true,
-  codShippingFee: 260
+  codShippingFee: 260,
+  saleCountdown: {
+    enabled: false,
+    title: 'LIMITED TIME SALE',
+    discountCode: 'SOFYRA30',
+    discountPercentage: 30,
+    startAt: '',
+    endAt: ''
+  }
 };
 
 export const DEFAULT_WORN_BY_YOU: WornByYouItem[] = [

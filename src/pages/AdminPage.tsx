@@ -13,6 +13,7 @@ import { WornByYouManager } from '../components/admin/WornByYouManager';
 import { ContactInfoManager } from '../components/admin/ContactInfoManager';
 import { WhatsAppSettingsManager } from '../components/admin/WhatsAppSettingsManager';
 import { SiteSettingsManager } from '../components/admin/SiteSettingsManager';
+import { SaleCountdownManager } from '../components/admin/SaleCountdownManager';
 import { ReviewsManager } from '../components/admin/ReviewsManager';
 import {
   Plus,
@@ -163,6 +164,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
     storageService.fetchSiteSettings().then(settings => {
       if (settings) setSiteSettings(settings);
+    });
+
+    storageService.fetchDiscounts().then(discs => {
+      if (discs) setDiscounts(discs);
     });
 
     return () => {
@@ -2509,6 +2514,20 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               </div>
             </div>
 
+            {/* Genuine Sale Countdown Manager (PKT Schedule) */}
+            <SaleCountdownManager
+              siteSettings={siteSettings}
+              discounts={discounts}
+              onSiteSettingsUpdated={(updated) => {
+                setSiteSettings(updated);
+                setSuccessToast('Sale countdown settings saved!');
+                setTimeout(() => setSuccessToast(null), 3500);
+              }}
+              onDiscountsUpdated={(updatedDiscounts) => {
+                setDiscounts(updatedDiscounts);
+              }}
+            />
+
             {/* Promo & Discount Codes Management */}
             <div className="bg-white border border-stone-200 p-6 sm:p-8 space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-stone-200 gap-2">
@@ -2529,7 +2548,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   onClick={async () => {
                     setIsSavingDiscounts(true);
                     try {
-                      await storageService.saveAllDiscounts(discounts);
+                      const saved = await storageService.saveAllDiscounts(discounts);
+                      setDiscounts(saved);
                       setSuccessToast('Discount codes saved and synchronized with server!');
                       setTimeout(() => setSuccessToast(null), 3500);
                     } catch (e: any) {
@@ -2547,11 +2567,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
               {/* Existing discounts table */}
               <div className="space-y-3">
-                {discounts.map((disc, idx) => (
+                {discounts.map((disc, idx) => {
+                  const isCodeActive = disc.enabled !== false && disc.active !== false;
+                  return (
                   <div
                     key={disc.code}
                     className={`flex flex-col sm:flex-row sm:items-center justify-between p-4 border text-xs gap-3 ${
-                      disc.active ? 'bg-white border-stone-200' : 'bg-stone-50 border-stone-200 opacity-60'
+                      isCodeActive ? 'bg-white border-stone-200' : 'bg-stone-50 border-stone-200 opacity-60'
                     }`}
                   >
                     <div className="flex items-center gap-3">
@@ -2592,16 +2614,17 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                         type="button"
                         onClick={() => {
                           const updated = [...discounts];
-                          updated[idx] = { ...updated[idx], active: !updated[idx].active };
+                          const nextState = !isCodeActive;
+                          updated[idx] = { ...updated[idx], enabled: nextState, active: nextState };
                           setDiscounts(updated);
                         }}
                         className={`px-3 py-1 text-[10px] uppercase tracking-wider font-semibold cursor-pointer border ${
-                          disc.active
+                          isCodeActive
                             ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
                             : 'bg-stone-200 text-stone-600 border-stone-300 hover:bg-stone-300'
                         }`}
                       >
-                        {disc.active ? 'Active' : 'Disabled'}
+                        {isCodeActive ? 'Active' : 'Disabled'}
                       </button>
 
                       {disc.code !== 'WELCOME10' && (
@@ -2619,7 +2642,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
 
               {/* Add New Discount Code */}
@@ -2660,8 +2684,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       const updated: DiscountCode[] = [
                         ...discounts,
                         {
+                          id: `disc-${clean.toLowerCase().replace(/[^a-z0-9]/g, '')}-${Date.now()}`,
                           code: clean,
                           percentage: newDiscountPercent || 10,
+                          enabled: true,
                           active: true,
                           description: `${newDiscountPercent}% off promotional code`
                         }

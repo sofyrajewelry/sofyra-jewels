@@ -14,6 +14,7 @@ import {
   DEFAULT_REVIEWS,
   DEFAULT_HOMEPAGE_CONTENT
 } from './src/data/initialProducts';
+import { validateDiscountAgainstStore } from './src/utils/saleCountdown';
 
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
@@ -435,7 +436,16 @@ function readStore(): StoreData {
         categories: Array.isArray(parsed.categories) && parsed.categories.length > 0 ? parsed.categories : DEFAULT_CATEGORIES,
         wornByYou: Array.isArray(parsed.wornByYou) && parsed.wornByYou.length > 0 ? parsed.wornByYou : DEFAULT_WORN_BY_YOU,
         contactInfo: parsed.contactInfo ? { ...DEFAULT_CONTACT_INFO, ...parsed.contactInfo } : DEFAULT_CONTACT_INFO,
-        siteSettings: parsed.siteSettings ? { ...DEFAULT_SITE_SETTINGS, ...parsed.siteSettings } : DEFAULT_SITE_SETTINGS,
+        siteSettings: parsed.siteSettings
+          ? {
+              ...DEFAULT_SITE_SETTINGS,
+              ...parsed.siteSettings,
+              saleCountdown: {
+                ...DEFAULT_SITE_SETTINGS.saleCountdown,
+                ...(parsed.siteSettings.saleCountdown || {})
+              }
+            }
+          : DEFAULT_SITE_SETTINGS,
         orders: Array.isArray(parsed.orders) ? parsed.orders : [],
         reviews: Array.isArray(parsed.reviews) ? parsed.reviews : DEFAULT_REVIEWS,
         discounts: Array.isArray(parsed.discounts) && parsed.discounts.length > 0 ? parsed.discounts : DEFAULT_DISCOUNTS
@@ -1079,6 +1089,57 @@ app.get('/api/site-settings', (req, res) => {
   res.json(store.siteSettings || {});
 });
 
+function sanitizeSaleCountdownUpdate(raw: any, existing: any) {
+  if (!raw || typeof raw !== 'object') return { error: 'Invalid sale countdown configuration' };
+  const merged = {
+    ...DEFAULT_SITE_SETTINGS.saleCountdown,
+    ...(existing || {}),
+    ...raw
+  };
+  const enabled = Boolean(merged.enabled);
+  const title = String(merged.title || '').trim() || 'LIMITED TIME SALE';
+  const discountCode = String(merged.discountCode || '').trim().toUpperCase();
+  const discountPercentage = Number(merged.discountPercentage);
+  const startAt = typeof merged.startAt === 'string' ? merged.startAt.trim() : '';
+  const endAt = typeof merged.endAt === 'string' ? merged.endAt.trim() : '';
+
+  if (enabled) {
+    if (!discountCode) {
+      return { error: 'Discount code is required when enabling Sale Countdown' };
+    }
+    if (!Number.isFinite(discountPercentage) || discountPercentage < 1 || discountPercentage > 100) {
+      return { error: 'Discount percentage must be between 1 and 100' };
+    }
+    if (!startAt || !endAt) {
+      return { error: 'Sale start and end date/time (PKT) are required when enabling Sale Countdown' };
+    }
+  }
+
+  if (startAt || endAt) {
+    const startMs = Date.parse(startAt);
+    const endMs = Date.parse(endAt);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+      return { error: 'Invalid sale start or end date/time' };
+    }
+    if (endMs <= startMs) {
+      return { error: 'Sale end date & time must be after start date & time' };
+    }
+  }
+
+  return {
+    value: {
+      enabled,
+      title,
+      discountCode,
+      discountPercentage: Number.isFinite(discountPercentage)
+        ? Math.min(100, Math.max(1, Math.round(discountPercentage)))
+        : 30,
+      startAt,
+      endAt
+    }
+  };
+}
+
 app.put('/api/site-settings', requireAdmin, (req, res) => {
   const updates = req.body;
   if (!updates || typeof updates !== 'object') {
@@ -1086,7 +1147,20 @@ app.put('/api/site-settings', requireAdmin, (req, res) => {
   }
 
   const store = readStore();
-  store.siteSettings = { ...store.siteSettings, ...updates };
+  let nextSaleCountdown = store.siteSettings?.saleCountdown || DEFAULT_SITE_SETTINGS.saleCountdown;
+  if ('saleCountdown' in updates && updates.saleCountdown !== undefined) {
+    const sanitized = sanitizeSaleCountdownUpdate(updates.saleCountdown, nextSaleCountdown);
+    if (sanitized.error) {
+      return res.status(400).json({ error: sanitized.error });
+    }
+    nextSaleCountdown = sanitized.value;
+  }
+
+  store.siteSettings = {
+    ...store.siteSettings,
+    ...updates,
+    saleCountdown: nextSaleCountdown
+  };
   writeStore(store);
 
   res.json({ success: true, siteSettings: store.siteSettings });
@@ -1099,7 +1173,20 @@ app.post('/api/site-settings', requireAdmin, (req, res) => {
   }
 
   const store = readStore();
-  store.siteSettings = { ...store.siteSettings, ...updates };
+  let nextSaleCountdown = store.siteSettings?.saleCountdown || DEFAULT_SITE_SETTINGS.saleCountdown;
+  if ('saleCountdown' in updates && updates.saleCountdown !== undefined) {
+    const sanitized = sanitizeSaleCountdownUpdate(updates.saleCountdown, nextSaleCountdown);
+    if (sanitized.error) {
+      return res.status(400).json({ error: sanitized.error });
+    }
+    nextSaleCountdown = sanitized.value;
+  }
+
+  store.siteSettings = {
+    ...store.siteSettings,
+    ...updates,
+    saleCountdown: nextSaleCountdown
+  };
   writeStore(store);
 
   res.json({ success: true, siteSettings: store.siteSettings });
@@ -1125,28 +1212,29 @@ app.post('/api/orders', (req, res) => {
     newOrder.emailSent = true;
   }
 
-  // If discountCode was applied, re-verify server-side to guarantee consistency
+  // If discountCode was applied, re-verify server-side (including sale schedule) to guarantee consistency
   if (newOrder.discountCode) {
-    const discounts = store.discounts || DEFAULT_DISCOUNTS;
-    const cleanCode = String(newOrder.discountCode).trim().toUpperCase();
-    const matched = discounts.find(
-      (d: any) => d.code.toUpperCase() === cleanCode && d.enabled !== false
-    );
+    const subtotal = Number(newOrder.subtotal) || 0;
+    const shippingFee = Number(newOrder.shippingFee) || 0;
+    const giftCharges = Number(newOrder.giftCharges) || 0;
+    const validation = validateDiscountAgainstStore({
+      code: String(newOrder.discountCode),
+      subtotal,
+      discounts: store.discounts || DEFAULT_DISCOUNTS,
+      saleCountdown: store.siteSettings?.saleCountdown
+    });
 
-    if (matched) {
-      const percentage = Number(matched.percentage) || 10;
-      const subtotal = Number(newOrder.subtotal) || 0;
-      const expectedDiscount = Math.round((subtotal * percentage) / 100);
+    if (validation.valid && validation.percentage) {
+      const expectedDiscount = validation.discountAmount || 0;
       newOrder.discountAmount = expectedDiscount;
-      newOrder.discountPercent = percentage;
-      newOrder.discountCode = matched.code;
-
-      const shippingFee = Number(newOrder.shippingFee) || 0;
-      const giftCharges = Number(newOrder.giftCharges) || 0;
+      newOrder.discountPercent = validation.percentage;
+      newOrder.discountCode = validation.code;
       newOrder.total = Math.max(0, subtotal - expectedDiscount) + shippingFee + giftCharges;
     } else {
       newOrder.discountAmount = 0;
+      newOrder.discountPercent = undefined;
       newOrder.discountCode = undefined;
+      newOrder.total = subtotal + shippingFee + giftCharges;
     }
   }
 
@@ -1257,30 +1345,14 @@ app.post('/api/discounts/validate', (req, res) => {
   }
 
   const store = readStore();
-  const discounts = store.discounts || DEFAULT_DISCOUNTS;
-  const cleanCode = code.trim().toUpperCase();
-
-  const matched = discounts.find(
-    (d: any) => d.code.toUpperCase() === cleanCode && d.enabled !== false
-  );
-
-  if (!matched) {
-    return res.status(200).json({
-      valid: false,
-      error: 'Invalid or expired discount code'
-    });
-  }
-
-  const percentage = Number(matched.percentage) || 10;
-  const numSubtotal = Number(subtotal) || 0;
-  const discountAmount = Math.round((numSubtotal * percentage) / 100);
-
-  return res.json({
-    valid: true,
-    code: matched.code,
-    percentage,
-    discountAmount
+  const validation = validateDiscountAgainstStore({
+    code,
+    subtotal: Number(subtotal) || 0,
+    discounts: store.discounts || DEFAULT_DISCOUNTS,
+    saleCountdown: store.siteSettings?.saleCountdown
   });
+
+  return res.status(200).json(validation);
 });
 
 app.put('/api/discounts', requireAdmin, (req, res) => {
@@ -1289,8 +1361,22 @@ app.put('/api/discounts', requireAdmin, (req, res) => {
     return res.status(400).json({ error: 'Expected an array of discount codes' });
   }
 
+  const normalized = discounts
+    .filter((d: any) => d && typeof d.code === 'string' && d.code.trim())
+    .map((d: any) => {
+      const isEnabled = d.enabled !== false && d.active !== false;
+      return {
+        ...d,
+        id: d.id || `disc-${d.code.trim().toLowerCase().replace(/[^a-z0-9]/g, '')}-${Date.now()}`,
+        code: d.code.trim().toUpperCase(),
+        percentage: Math.min(100, Math.max(1, Number(d.percentage) || 10)),
+        enabled: isEnabled,
+        active: isEnabled
+      };
+    });
+
   const store = readStore();
-  store.discounts = discounts;
+  store.discounts = normalized;
   writeStore(store);
 
   res.json({ success: true, discounts: store.discounts });
@@ -1305,16 +1391,20 @@ app.post('/api/discounts', requireAdmin, (req, res) => {
   const store = readStore();
   const discounts = store.discounts || [...DEFAULT_DISCOUNTS];
   const id = newDisc.id || `disc-${Date.now()}`;
-  const code = newDisc.code.trim().toUpperCase();
-  const percentage = Number(newDisc.percentage) || 10;
-  const enabled = newDisc.enabled !== false;
+  const code = String(newDisc.code).trim().toUpperCase();
+  const percentage = Math.min(100, Math.max(1, Number(newDisc.percentage) || 10));
+  const enabled = newDisc.enabled !== false && newDisc.active !== false;
 
   const item = {
     id,
     code,
     percentage,
     enabled,
-    description: newDisc.description || `${percentage}% off`
+    active: enabled,
+    description: newDisc.description || `${percentage}% off`,
+    ...(newDisc.startsAt ? { startsAt: newDisc.startsAt } : {}),
+    ...(newDisc.endsAt ? { endsAt: newDisc.endsAt } : {}),
+    ...(newDisc.isSaleCountdown ? { isSaleCountdown: true } : {})
   };
 
   const existingIdx = discounts.findIndex((d: any) => d.id === id || d.code.toUpperCase() === code);

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useCart } from '../context/CartContext';
 import { storageService } from '../services/storageService';
 import { DEFAULT_CATEGORIES } from '../data/initialProducts';
-import { ShoppingBag, Search, Menu, X, ChevronDown, Sparkles } from 'lucide-react';
+import { ShoppingBag, Search, Menu, X, ChevronDown } from 'lucide-react';
 
 interface HeaderProps {
   currentPage: string;
@@ -71,12 +71,11 @@ export const Header: React.FC<HeaderProps> = ({ currentPage, onNavigate }) => {
 
   return (
     <header className="sticky top-0 z-40 w-full transition-all duration-300">
-      {/* Editorial Announcement Bar */}
-      <div className="bg-[#111111] text-stone-300 text-[10px] md:text-[11px] tracking-[0.25em] uppercase py-2 px-4 text-center border-b border-white/5 font-light">
-        <div className="max-w-7xl mx-auto flex items-center justify-center gap-2">
-          <Sparkles className="w-3 h-3 text-[#C5A880] inline" />
-          <span>Complimentary Delivery Across Pakistan On Orders Over PKR 3,500 &bull; Cash On Delivery Available</span>
-        </div>
+      {/* Slim Announcement Bar */}
+      <div className="w-full bg-black text-white h-8 sm:h-9 px-3 flex items-center justify-center">
+        <p className="text-[9px] min-[375px]:text-[10px] sm:text-[11px] tracking-[0.14em] sm:tracking-[0.22em] uppercase font-normal leading-none whitespace-nowrap text-center">
+          FREE DELIVERY ON ORDERS ABOVE PKR 3,500
+        </p>
       </div>
 
       {/* Main Navigation Header */}

@@ -155,7 +155,9 @@ export const OrderConfirmationPage: React.FC<OrderConfirmationPageProps> = ({
               </span>
               <span className="text-black font-medium">
                 {order.paymentMethod === 'bank_transfer' ? (
-                  <span className="text-emerald-800 font-semibold">Rs. 99</span>
+                  <span className="text-emerald-800 font-semibold">
+                    {typeof order.shippingFee === 'number' && order.shippingFee > 0 ? formatPKR(order.shippingFee) : 'FREE SHIPPING'}
+                  </span>
                 ) : (
                   formatPKR(typeof order.shippingFee === 'number' ? order.shippingFee : 260)
                 )}
