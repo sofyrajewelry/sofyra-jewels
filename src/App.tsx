@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { CartProvider } from './context/CartContext';
 import { storageService } from './services/storageService';
 import { adminAuthService } from './services/adminAuthService';
-import { Product, Order, ProductCategory, HomepageContent, SiteSettings, ContactInfo } from './types';
+import { Product, Order, ProductCategory, HomepageContent, SiteSettings, ContactInfo, DiscountCode } from './types';
+import { ActivePromotionDiscount, getActivePromotionDiscount } from './utils/saleCountdown';
 
 // Components
 import { Header } from './components/Header';
@@ -17,6 +18,7 @@ import { CartDrawer } from './components/CartDrawer';
 import { SearchModal } from './components/SearchModal';
 import { FloatingWhatsAppButton } from './components/FloatingWhatsAppButton';
 import { SaleCountdownBanner } from './components/SaleCountdownBanner';
+import { PromoDiscountPopup } from './components/PromoDiscountPopup';
 
 // Pages
 import { ProductDetailPage } from './pages/ProductDetailPage';
@@ -151,7 +153,20 @@ export default function App() {
   const [homepageContent, setHomepageContent] = useState<HomepageContent>(() => storageService.getHomepageContent());
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(() => storageService.getSiteSettings());
   const [contactInfo, setContactInfo] = useState<ContactInfo>(() => storageService.getContactInfo());
+  const [discounts, setDiscounts] = useState<DiscountCode[]>(() => storageService.getDiscounts());
+  const [isPromoPopupOpen, setIsPromoPopupOpen] = useState<boolean>(false);
+  const [activePromoDiscount, setActivePromoDiscount] = useState<ActivePromotionDiscount | null>(null);
   const [latestOrder, setLatestOrder] = useState<Order | null>(null);
+
+  const hasShownPromoRef = useRef<boolean>((() => {
+    try {
+      return sessionStorage.getItem('sofyra_promo_popup_shown_v1') === '1';
+    } catch {
+      return false;
+    }
+  })());
+  const promoContextRef = useRef({ discounts, siteSettings, currentPage });
+  promoContextRef.current = { discounts, siteSettings, currentPage };
 
   // Sync route on URL pathname / hash / search change and protect admin route
   useEffect(() => {
@@ -240,6 +255,9 @@ export default function App() {
     storageService.fetchSiteSettings().then(settings => {
       if (settings) setSiteSettings(settings);
     });
+    storageService.fetchDiscounts().then(discs => {
+      if (discs) setDiscounts(discs);
+    });
     storageService.fetchContactInfo().then(info => {
       if (info) setContactInfo(info);
     });
@@ -270,13 +288,54 @@ export default function App() {
     const onSiteSettingsUpdated = (e: any) => {
       if (e.detail) setSiteSettings(e.detail);
     };
+    const onProductsUpdated = () => {
+      setProducts(storageService.getProducts().map(p => ({ ...p })));
+    };
+    const onDiscountsUpdated = () => {
+      setDiscounts(storageService.getDiscounts());
+    };
+    const onAddedToCart = () => {
+      const { discounts: currentDiscounts, siteSettings: currentSettings, currentPage: activePage } = promoContextRef.current;
+      if (activePage === 'checkout' || activePage === 'admin' || activePage === 'auth') return;
+
+      if (hasShownPromoRef.current) return;
+      try {
+        if (sessionStorage.getItem('sofyra_promo_popup_shown_v1') === '1') {
+          hasShownPromoRef.current = true;
+          return;
+        }
+      } catch {}
+
+      const resolved = getActivePromotionDiscount({
+        discounts: currentDiscounts.length > 0 ? currentDiscounts : storageService.getDiscounts(),
+        saleCountdown: currentSettings?.saleCountdown || storageService.getSiteSettings()?.saleCountdown
+      });
+
+      if (resolved) {
+        hasShownPromoRef.current = true;
+        try {
+          sessionStorage.setItem('sofyra_promo_popup_shown_v1', '1');
+        } catch {}
+        setActivePromoDiscount(resolved);
+        setIsPromoPopupOpen(true);
+      } else {
+        setActivePromoDiscount(null);
+        setIsPromoPopupOpen(false);
+      }
+    };
     window.addEventListener('sofyra:homepage-updated', onHomepageUpdated);
     window.addEventListener('sofyra:site-settings-updated', onSiteSettingsUpdated);
+    window.addEventListener('sofyra:products-updated', onProductsUpdated);
+    window.addEventListener('sofyra:discounts-updated', onDiscountsUpdated);
+    window.addEventListener('sofyra:added-to-cart', onAddedToCart);
 
     return () => {
       unsubscribe();
       window.removeEventListener('sofyra:homepage-updated', onHomepageUpdated);
       window.removeEventListener('sofyra:site-settings-updated', onSiteSettingsUpdated);
+      window.removeEventListener('sofyra:products-updated', onProductsUpdated);
+      window.removeEventListener('sofyra:discounts-updated', onDiscountsUpdated);
+      window.removeEventListener('sofyra:added-to-cart', onAddedToCart);
     };
   }, []);
 
@@ -309,6 +368,10 @@ export default function App() {
       page = 'auth';
     } else if (page === 'auth' && adminAuthService.isAuthenticated()) {
       page = 'admin';
+    }
+
+    if (page === 'checkout') {
+      setIsPromoPopupOpen(false);
     }
 
     setCurrentPage(page);
@@ -346,6 +409,7 @@ export default function App() {
   // Handle Order Placed from Checkout
   const handleOrderPlaced = (order: Order) => {
     setLatestOrder(order);
+    setProducts(storageService.getProducts().map(p => ({ ...p })));
     handleNavigate('order-confirmation', { orderId: order.id });
   };
 
@@ -366,6 +430,12 @@ export default function App() {
         {/* Global Drawers & Modals */}
         <CartDrawer onNavigate={handleNavigate} />
         <SearchModal products={products} onNavigate={handleNavigate} />
+        <PromoDiscountPopup
+          isOpen={isPromoPopupOpen}
+          onClose={() => setIsPromoPopupOpen(false)}
+          discountCode={activePromoDiscount?.code || ''}
+          discountPercentage={activePromoDiscount?.percentage || 0}
+        />
 
         {/* Main Content Router */}
         <main className="flex-1">
@@ -558,7 +628,9 @@ export default function App() {
         {adminAuthService.isAuthenticated() && currentPage !== 'admin' && currentPage !== 'auth' && (
           <aside
             aria-label="Admin Session Access"
-            className="fixed bottom-4 right-4 z-50 animate-in fade-in slide-in-from-bottom-2 duration-200"
+            className={`fixed right-4 z-50 animate-in fade-in slide-in-from-bottom-2 duration-200 ${
+              currentPage === 'product' ? 'bottom-20 md:bottom-4' : 'bottom-4'
+            }`}
           >
             <div className="bg-[#111111]/95 text-white border border-stone-700 shadow-2xl px-3.5 py-2 flex items-center gap-3 backdrop-blur-xs">
               <div className="flex items-center gap-2">

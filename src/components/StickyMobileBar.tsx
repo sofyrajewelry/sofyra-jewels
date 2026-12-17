@@ -2,20 +2,22 @@ import React from 'react';
 import { Product } from '../types';
 import { formatPKR } from '../utils/format';
 import { getPrimaryProductImage } from '../utils/media';
-import { ShoppingBag } from 'lucide-react';
+import { ShoppingBag, Check } from 'lucide-react';
 
 interface StickyMobileBarProps {
   product: Product;
   selectedOptions: Record<string, string>;
   onAddToCart: () => void;
   isVisible: boolean;
+  isAdded?: boolean;
 }
 
 export const StickyMobileBar: React.FC<StickyMobileBarProps> = ({
   product,
   selectedOptions,
   onAddToCart,
-  isVisible
+  isVisible,
+  isAdded = false
 }) => {
   if (!isVisible) return null;
 
@@ -51,10 +53,17 @@ export const StickyMobileBar: React.FC<StickyMobileBarProps> = ({
           type="button"
           onClick={onAddToCart}
           disabled={!product.inStock}
-          className="px-5 py-3 bg-black text-white hover:bg-stone-800 transition-colors text-[11px] tracking-[0.2em] uppercase font-medium flex items-center justify-center gap-1.5 shrink-0 cursor-pointer shadow-sm"
+          className="relative px-5 py-3 bg-black text-white hover:bg-stone-800 active:scale-[0.97] transition-all duration-150 text-[11px] tracking-[0.2em] uppercase font-medium flex items-center justify-center gap-1.5 shrink-0 cursor-pointer shadow-sm disabled:opacity-50 touch-manipulation select-none"
         >
-          <ShoppingBag className="w-3.5 h-3.5" />
-          <span>{product.inStock ? 'Add to Bag' : 'Sold Out'}</span>
+          <span className={`inline-flex items-center justify-center gap-1.5 transition-opacity duration-150 ${isAdded ? 'opacity-0' : 'opacity-100'}`}>
+            <ShoppingBag className="w-3.5 h-3.5" />
+            <span>{product.inStock ? 'Add to Bag' : 'Sold Out'}</span>
+          </span>
+          {isAdded && (
+            <span className="absolute inset-0 flex items-center justify-center" aria-hidden="true">
+              <Check className="w-4 h-4 text-emerald-400 stroke-[2.5]" />
+            </span>
+          )}
         </button>
       </div>
     </div>

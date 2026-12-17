@@ -285,3 +285,52 @@ export function validateDiscountAgainstStore(params: {
     discountAmount
   };
 }
+
+export interface ActivePromotionDiscount {
+  code: string;
+  percentage: number;
+}
+
+export function getActivePromotionDiscount(params: {
+  discounts?: Array<Partial<DiscountCode> & { active?: boolean }> | null;
+  saleCountdown?: SaleCountdownConfig | null;
+  nowMs?: number;
+}): ActivePromotionDiscount | null {
+  const { discounts, saleCountdown, nowMs = Date.now() } = params;
+
+  const saleCode = (saleCountdown?.discountCode || '').trim().toUpperCase();
+  if (saleCountdown && saleCode) {
+    const evalSale = evaluateSaleCountdown(saleCountdown, nowMs);
+    if (evalSale.isActive) {
+      const percentage = Math.min(100, Math.max(1, Number(saleCountdown.discountPercentage) || 30));
+      return {
+        code: saleCode,
+        percentage
+      };
+    }
+  }
+
+  const list = Array.isArray(discounts) ? discounts : [];
+  const validDiscounts = list.filter((d) => {
+    const code = typeof d?.code === 'string' ? d.code.trim().toUpperCase() : '';
+    if (!code) return false;
+    if (d.isSaleCountdown || (saleCode && code === saleCode)) {
+      return false;
+    }
+    return isDiscountRecordCurrentlyValid(d, nowMs).valid;
+  });
+
+  if (validDiscounts.length === 0) {
+    return null;
+  }
+
+  const best = [...validDiscounts].sort(
+    (a, b) => (Number(b.percentage) || 0) - (Number(a.percentage) || 0)
+  )[0];
+
+  return {
+    code: String(best.code).trim().toUpperCase(),
+    percentage: Math.min(100, Math.max(1, Number(best.percentage) || 10))
+  };
+}
+

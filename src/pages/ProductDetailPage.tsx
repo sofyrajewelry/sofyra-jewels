@@ -28,7 +28,8 @@ import {
   Play,
   Pause,
   Volume2,
-  VolumeX
+  VolumeX,
+  AlertTriangle
 } from 'lucide-react';
 import { isVideoUrl } from '../utils/media';
 
@@ -61,6 +62,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   const [isZoomOpen, setIsZoomOpen] = useState(false);
   const [isVideoPlaying, setIsVideoPlaying] = useState(false);
   const [isVideoMuted, setIsVideoMuted] = useState(false);
+  const [isAddedFeedback, setIsAddedFeedback] = useState(false);
 
   // Gift options state
   const [addPersonalNote, setAddPersonalNote] = useState(false);
@@ -70,6 +72,8 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   const purchaseActionRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const didSwipeRef = useRef(false);
+  const isAddingLockRef = useRef(false);
+  const addTimerRef = useRef<number | null>(null);
 
   const isRing =
     (product.category || '').toLowerCase().trim() === 'rings' ||
@@ -168,6 +172,12 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
     setActiveImageIndex(0);
     setIsVideoPlaying(false);
     setQuantity(1);
+    setIsAddedFeedback(false);
+    isAddingLockRef.current = false;
+    if (addTimerRef.current) {
+      window.clearTimeout(addTimerRef.current);
+      addTimerRef.current = null;
+    }
     setAddPersonalNote(false);
     setPersonalNoteText('');
     setGiftWrapOrder(false);
@@ -203,6 +213,16 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
     setSelectedOptions(defaults);
   }, [product.id, product.slug, isRing, JSON.stringify(productColors)]);
 
+  // Cleanup any pending Add to Cart feedback timer on unmount
+  useEffect(() => {
+    return () => {
+      if (addTimerRef.current) {
+        window.clearTimeout(addTimerRef.current);
+        addTimerRef.current = null;
+      }
+    };
+  }, []);
+
   // Observer for sticky mobile purchase bar
   useEffect(() => {
     const handleScroll = () => {
@@ -211,9 +231,14 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
         setShowStickyBar(rect.bottom < 80);
       }
     };
-    window.addEventListener('scroll', handleScroll);
-    return () => window.removeEventListener('scroll', handleScroll);
-  }, []);
+    handleScroll();
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    window.addEventListener('resize', handleScroll);
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      window.removeEventListener('resize', handleScroll);
+    };
+  }, [product.id]);
 
   const handleOptionSelect = (variantName: string, optionName: string, optionImage?: string) => {
     setSelectedOptions((prev) => ({
@@ -251,9 +276,22 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   };
 
   const handleAddToCart = () => {
-    if (!product.inStock) return;
+    if (!product.inStock || isAddingLockRef.current) return;
+    isAddingLockRef.current = true;
+
+    if (addTimerRef.current) {
+      window.clearTimeout(addTimerRef.current);
+    }
+
     const { optionsToPass, giftOpts } = getFinalOptionsAndGift();
     addToCart(product, quantity, optionsToPass, giftOpts);
+    setIsAddedFeedback(true);
+
+    addTimerRef.current = window.setTimeout(() => {
+      setIsAddedFeedback(false);
+      isAddingLockRef.current = false;
+      addTimerRef.current = null;
+    }, 1000);
   };
 
   const handleBuyNow = () => {
@@ -305,8 +343,10 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   };
 
   // Stock indicator logic
-  const stockCount = typeof product.stockCount === 'number' ? product.stockCount : 10;
-  const isLowStock = product.inStock && stockCount > 0 && stockCount <= 5;
+  const hasNumericStock = typeof product.stockCount === 'number' && !Number.isNaN(product.stockCount);
+  const stockCount = hasNumericStock ? product.stockCount : 10;
+  const isOutOfStock = !product.inStock || (hasNumericStock && stockCount <= 0);
+  const isLowStock = !isOutOfStock && hasNumericStock && stockCount > 0 && stockCount <= 5;
 
   // Benefits list from site settings or defaults
   const benefitsList = siteSettings?.productBenefitsRow || [
@@ -640,19 +680,28 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
             </div>
 
             {/* 6. PRICE DISPLAY */}
-            <div className="py-2.5 border-y border-stone-200 flex items-baseline gap-4">
-              <span className={`text-2xl sm:text-3xl font-medium tracking-tight ${isOnSale ? 'text-[#B8860B]' : 'text-black'}`}>
-                {formatPKR(displayPrice)}
-              </span>
-              {originalPrice && (
-                <span className="text-base text-stone-400 line-through tracking-normal">
-                  {formatPKR(originalPrice)}
+            <div className="space-y-2.5">
+              <div className="py-2.5 border-y border-stone-200 flex items-baseline gap-4">
+                <span className={`text-2xl sm:text-3xl font-medium tracking-tight ${isOnSale ? 'text-[#B8860B]' : 'text-black'}`}>
+                  {formatPKR(displayPrice)}
                 </span>
-              )}
-              {originalPrice && originalPrice > displayPrice && (
-                <span className="px-2.5 py-0.5 text-[10px] tracking-[0.15em] uppercase font-medium bg-[#B8860B]/10 text-[#8C6B14] border border-[#B8860B]/20">
-                  Save {formatPKR(originalPrice - displayPrice)}
-                </span>
+                {originalPrice && (
+                  <span className="text-base text-stone-400 line-through tracking-normal">
+                    {formatPKR(originalPrice)}
+                  </span>
+                )}
+                {originalPrice && originalPrice > displayPrice && (
+                  <span className="px-2.5 py-0.5 text-[10px] tracking-[0.15em] uppercase font-medium bg-[#B8860B]/10 text-[#8C6B14] border border-[#B8860B]/20">
+                    Save {formatPKR(originalPrice - displayPrice)}
+                  </span>
+                )}
+              </div>
+
+              {isLowStock && (
+                <div className="flex items-center gap-1.5 text-xs font-medium text-orange-700 tracking-wide">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>Only {stockCount} left in stock!</span>
+                </div>
               )}
             </div>
 
@@ -770,27 +819,17 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
               <div className="flex items-center gap-2 text-xs">
                 <span
                   className={`w-2 h-2 rounded-full ${
-                    !product.inStock
-                      ? 'bg-rose-500'
-                      : isLowStock
-                      ? 'bg-amber-500 animate-pulse'
-                      : 'bg-emerald-600'
+                    isOutOfStock ? 'bg-rose-500' : 'bg-emerald-600'
                   }`}
                 />
                 <span
                   className={
-                    !product.inStock
+                    isOutOfStock
                       ? 'text-rose-600 font-medium'
-                      : isLowStock
-                      ? 'text-amber-700 font-medium'
                       : 'text-emerald-700 font-medium'
                   }
                 >
-                  {!product.inStock
-                    ? 'Out of Stock'
-                    : isLowStock
-                    ? `Only ${stockCount} left — Order soon`
-                    : 'In Stock (Ready to Ship)'}
+                  {isOutOfStock ? 'Out of Stock' : 'In Stock (Ready to Ship)'}
                 </span>
               </div>
             </div>
@@ -921,10 +960,17 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
                   type="button"
                   onClick={handleAddToCart}
                   disabled={!product.inStock}
-                  className="flex-1 py-4 bg-black text-white hover:bg-stone-800 transition-colors text-xs tracking-[0.25em] uppercase font-semibold flex items-center justify-center gap-2 cursor-pointer shadow-sm disabled:opacity-50"
+                  className="relative z-10 flex-1 py-4 bg-black text-white hover:bg-stone-800 active:scale-[0.97] transition-all duration-150 text-xs tracking-[0.25em] uppercase font-semibold flex items-center justify-center gap-2 cursor-pointer shadow-sm disabled:opacity-50 touch-manipulation select-none"
                 >
-                  <ShoppingBag className="w-4 h-4" />
-                  <span>{product.inStock ? 'Add to Cart' : 'Sold Out'}</span>
+                  <span className={`inline-flex items-center justify-center gap-2 transition-opacity duration-150 ${isAddedFeedback ? 'opacity-0' : 'opacity-100'}`}>
+                    <ShoppingBag className="w-4 h-4" />
+                    <span>{product.inStock ? 'Add to Cart' : 'Sold Out'}</span>
+                  </span>
+                  {isAddedFeedback && (
+                    <span className="absolute inset-0 flex items-center justify-center" aria-hidden="true">
+                      <Check className="w-4 h-4 text-emerald-400 stroke-[2.5]" />
+                    </span>
+                  )}
                 </button>
               </div>
 
@@ -1175,6 +1221,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
         selectedOptions={selectedOptions}
         onAddToCart={handleAddToCart}
         isVisible={showStickyBar}
+        isAdded={isAddedFeedback}
       />
 
       {/* FULLSCREEN ZOOM MODAL */}

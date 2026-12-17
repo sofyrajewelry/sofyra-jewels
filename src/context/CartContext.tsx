@@ -23,8 +23,6 @@ interface CartContextType {
   setIsCartDrawerOpen: (open: boolean) => void;
   isSearchOpen: boolean;
   setIsSearchOpen: (open: boolean) => void;
-  toastMessage: string | null;
-  showToast: (msg: string) => void;
 }
 
 const CartContext = createContext<CartContextType | undefined>(undefined);
@@ -45,7 +43,6 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const [isCartDrawerOpen, setIsCartDrawerOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   useEffect(() => {
     try {
@@ -54,13 +51,6 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       console.error(e);
     }
   }, [items]);
-
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => {
-      setToastMessage(null);
-    }, 3200);
-  };
 
   const addToCart = (
     product: Product,
@@ -99,8 +89,9 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     });
 
-    showToast(`Added "${product.name}" to your bag.`);
-    setIsCartDrawerOpen(true);
+    try {
+      window.dispatchEvent(new CustomEvent('sofyra:added-to-cart', { detail: { productId: product.id } }));
+    } catch {}
   };
 
   const removeFromCart = (itemId: string) => {
@@ -151,9 +142,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isCartDrawerOpen,
         setIsCartDrawerOpen,
         isSearchOpen,
-        setIsSearchOpen,
-        toastMessage,
-        showToast
+        setIsSearchOpen
       }}
     >
       {children}

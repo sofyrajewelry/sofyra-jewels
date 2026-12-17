@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Product } from '../types';
 import { formatPKR } from '../utils/format';
 import { useCart } from '../context/CartContext';
-import { ShoppingBag, Eye, Star } from 'lucide-react';
+import { ShoppingBag, Eye, Star, Check } from 'lucide-react';
 import { getPrimaryProductImage, getSecondaryProductImage } from '../utils/media';
 
 interface ProductCardProps {
@@ -17,7 +17,19 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   darkTheme = false
 }) => {
   const [isHovered, setIsHovered] = useState(false);
+  const [isAddedFeedback, setIsAddedFeedback] = useState(false);
+  const isAddingLockRef = useRef(false);
+  const addTimerRef = useRef<number | null>(null);
   const { addToCart } = useCart();
+
+  useEffect(() => {
+    return () => {
+      if (addTimerRef.current) {
+        window.clearTimeout(addTimerRef.current);
+        addTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const primaryImage = getPrimaryProductImage(product.images);
   const hoverImage = getSecondaryProductImage(product.images) || primaryImage;
@@ -41,6 +53,13 @@ export const ProductCard: React.FC<ProductCardProps> = ({
 
   const handleQuickAdd = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (!product.inStock || isAddingLockRef.current) return;
+    isAddingLockRef.current = true;
+
+    if (addTimerRef.current) {
+      window.clearTimeout(addTimerRef.current);
+    }
+
     // Default to first variant option if exists
     const defaultOptions: Record<string, string> = {};
     if (product.variants && product.variants.length > 0) {
@@ -50,7 +69,15 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         }
       });
     }
+
     addToCart(product, 1, defaultOptions);
+    setIsAddedFeedback(true);
+
+    addTimerRef.current = window.setTimeout(() => {
+      setIsAddedFeedback(false);
+      isAddingLockRef.current = false;
+      addTimerRef.current = null;
+    }, 1000);
   };
 
   return (
@@ -115,10 +142,17 @@ export const ProductCard: React.FC<ProductCardProps> = ({
             type="button"
             onClick={handleQuickAdd}
             disabled={!product.inStock}
-            className="flex-1 py-2.5 px-3 bg-white text-black hover:bg-stone-100 transition-colors text-[11px] tracking-[0.2em] uppercase font-medium flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+            className="relative flex-1 py-2.5 px-3 bg-white text-black hover:bg-stone-100 active:scale-[0.97] transition-all duration-150 text-[11px] tracking-[0.2em] uppercase font-medium flex items-center justify-center gap-2 cursor-pointer shadow-sm disabled:opacity-50 touch-manipulation select-none"
           >
-            <ShoppingBag className="w-3.5 h-3.5" />
-            {product.inStock ? 'Quick Add' : 'Sold Out'}
+            <span className={`inline-flex items-center justify-center gap-2 transition-opacity duration-150 ${isAddedFeedback ? 'opacity-0' : 'opacity-100'}`}>
+              <ShoppingBag className="w-3.5 h-3.5" />
+              <span>{product.inStock ? 'Quick Add' : 'Sold Out'}</span>
+            </span>
+            {isAddedFeedback && (
+              <span className="absolute inset-0 flex items-center justify-center" aria-hidden="true">
+                <Check className="w-4 h-4 text-emerald-600 stroke-[2.5]" />
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -181,14 +215,21 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           type="button"
           onClick={handleQuickAdd}
           disabled={!product.inStock}
-          className={`mt-3 py-2 px-3 border text-[11px] tracking-[0.18em] uppercase font-medium md:hidden flex items-center justify-center gap-2 transition-colors ${
+          className={`relative mt-3 py-2 px-3 border text-[11px] tracking-[0.18em] uppercase font-medium md:hidden flex items-center justify-center gap-2 active:scale-[0.97] transition-all duration-150 disabled:opacity-50 touch-manipulation select-none ${
             darkTheme
               ? 'border-white/20 text-white hover:bg-white/10'
               : 'border-black/20 text-black hover:bg-black hover:text-white'
           }`}
         >
-          <ShoppingBag className="w-3 h-3" />
-          {product.inStock ? 'Add to Bag' : 'Out of Stock'}
+          <span className={`inline-flex items-center justify-center gap-2 transition-opacity duration-150 ${isAddedFeedback ? 'opacity-0' : 'opacity-100'}`}>
+            <ShoppingBag className="w-3 h-3" />
+            <span>{product.inStock ? 'Add to Bag' : 'Out of Stock'}</span>
+          </span>
+          {isAddedFeedback && (
+            <span className="absolute inset-0 flex items-center justify-center" aria-hidden="true">
+              <Check className={`w-3.5 h-3.5 stroke-[2.5] ${darkTheme ? 'text-emerald-400' : 'text-emerald-600'}`} />
+            </span>
+          )}
         </button>
       </div>
     </div>

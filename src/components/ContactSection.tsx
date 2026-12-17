@@ -51,9 +51,6 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ contactPageImage
           <div className="lg:col-span-7 flex flex-col justify-center lg:pl-6">
             
             <div className="mb-8">
-              <span className="text-[10px] tracking-[0.3em] uppercase text-stone-400 font-light block mb-2">
-                Atelier Concierge
-              </span>
               <h2 className="font-editorial text-3xl md:text-5xl tracking-[0.06em] font-light text-black uppercase mb-3">
                 Contact Us
               </h2>
