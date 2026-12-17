@@ -10,7 +10,15 @@ interface ProductGalleryManagerProps {
   onUploadingChange?: (uploading: boolean) => void;
 }
 
-const MAX_VIDEO_SIZE_BYTES = 100 * 1024 * 1024; // 100MB
+const MAX_VIDEO_SIZE_BYTES = 150 * 1024 * 1024; // 150MB
+const SUPPORTED_VIDEO_MIME_TYPES = new Set([
+  'video/mp4',
+  'video/quicktime',
+  'video/x-m4v',
+  'video/m4v',
+  'video/webm'
+]);
+const SUPPORTED_VIDEO_EXT_REGEX = /\.(mp4|mov|m4v|webm)$/i;
 
 export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
   images,
@@ -27,7 +35,13 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [manualUrl, setManualUrl] = useState('');
   const [isUploading, setIsUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<{ current: number; total: number; filename?: string; percent?: number } | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<{
+    current: number;
+    total: number;
+    filename?: string;
+    percent?: number;
+    stage?: 'uploading' | 'processing';
+  } | null>(null);
   const [uploadFeedback, setUploadFeedback] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
@@ -37,20 +51,26 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
   };
 
   const isVideoFile = (file: File): boolean => {
-    const lowerName = file.name.toLowerCase();
-    return file.type.startsWith('video/') || /\.(mp4|m4v|webm|mov)$/i.test(lowerName);
+    const lowerName = (file.name || '').toLowerCase();
+    const mime = (file.type || '').split(';')[0].trim().toLowerCase();
+    return mime.startsWith('video/') || /\.(mp4|m4v|webm|mov|avi|mkv|wmv|flv|3gp|ts)$/i.test(lowerName);
   };
 
-  const isMp4File = (file: File): boolean => {
-    const lowerName = file.name.toLowerCase();
-    return file.type === 'video/mp4' || /\.mp4$/i.test(lowerName);
+  const isSupportedVideoFile = (file: File): boolean => {
+    const lowerName = (file.name || '').toLowerCase();
+    const mime = (file.type || '').split(';')[0].trim().toLowerCase();
+    if (SUPPORTED_VIDEO_EXT_REGEX.test(lowerName)) return true;
+    if (SUPPORTED_VIDEO_MIME_TYPES.has(mime)) return true;
+    // Some iOS Photos selections omit the file extension when providing video/*
+    if ((!lowerName || !lowerName.includes('.')) && mime.startsWith('video/')) return true;
+    return false;
   };
 
   // High-performance client-side image compression: native canvas.toBlob for fast uploads
   const compressImageToBlob = (file: File): Promise<Blob> => {
     return new Promise((resolve, reject) => {
       if (!file.type.startsWith('image/')) {
-        reject(new Error(`"${file.name}" is not a valid image or MP4 video file.`));
+        reject(new Error(`"${file.name}" is not a valid image or supported video file (MP4, MOV, M4V, WebM).`));
         return;
       }
 
@@ -108,20 +128,21 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
     });
   };
 
-  // Upload image or MP4 video file to server and retrieve permanent persistent URL
+  // Upload image or video (MP4, MOV, M4V, WebM) file to server and retrieve permanent persistent URL
   const processAndUploadFile = async (
     file: File,
-    onVideoProgress?: (percent: number) => void
+    onVideoProgress?: (percent: number, stage?: 'uploading' | 'processing') => void
   ): Promise<{ url: string; type: 'image' | 'video' }> => {
     if (isVideoFile(file)) {
-      if (!isMp4File(file)) {
-        throw new Error(`"${file.name}" is not an MP4 file. Please upload MP4 (.mp4) videos.`);
+      if (!isSupportedVideoFile(file)) {
+        throw new Error(`"${file.name}" is not a supported video format. Please upload MP4, MOV, M4V, or WebM videos.`);
       }
       if (file.size === 0) {
-        throw new Error(`"${file.name}" is empty.`);
+        throw new Error(`"${file.name}" appears to be empty (0 bytes). If it is stored in iCloud, please download it first and try again.`);
       }
       if (file.size > MAX_VIDEO_SIZE_BYTES) {
-        throw new Error(`"${file.name}" exceeds the 100MB video limit.`);
+        const sizeMb = Math.round(file.size / (1024 * 1024));
+        throw new Error(`"${file.name}" (${sizeMb}MB) exceeds the 150MB video limit. Please trim or compress it first.`);
       }
 
       const uploadRes = await apiClient.uploadVideo(file, file.name, onVideoProgress);
@@ -141,7 +162,7 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
     throw new Error(uploadRes.error || `Upload failed for ${file.name}`);
   };
 
-  // Handle multi-file selection (photos and/or MP4 videos)
+  // Handle multi-file selection (photos and/or MP4, MOV, M4V, WebM videos)
   const handleFilesUpload = async (fileList: File[], resetInput?: () => void) => {
     if (fileList.length === 0) return;
 
@@ -155,9 +176,9 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
 
       const uploadPromises = fileList.map(async (file) => {
         try {
-          const uploaded = await processAndUploadFile(file, (percent) => {
+          const uploaded = await processAndUploadFile(file, (percent, stage) => {
             if (fileList.length === 1) {
-              setUploadProgress({ current: 0, total: 1, filename: file.name, percent });
+              setUploadProgress({ current: 0, total: 1, filename: file.name, percent, stage });
             }
           });
           completedCount++;
@@ -190,7 +211,7 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
         if (uploadedPhotoCount > 0 && uploadedVideoCount > 0) {
           showNotification(`Added ${uploadedPhotoCount} photo(s) and ${uploadedVideoCount} video(s). Click Save Product to keep changes.`);
         } else if (uploadedVideoCount > 0) {
-          showNotification(`Uploaded ${uploadedVideoCount} MP4 video(s). Preview ready below—save product to keep changes.`);
+          showNotification(`Uploaded ${uploadedVideoCount} product video(s). Preview ready below—save product to keep changes.`);
         } else {
           showNotification(`Saved ${uploadedPhotoCount} photo(s) to permanent product storage.`);
         }
@@ -260,14 +281,14 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
     setUploadError(null);
     setUploadProgress({ current: 0, total: 1, filename: file.name });
     try {
-      const uploaded = await processAndUploadFile(file, (percent) => {
-        setUploadProgress({ current: 0, total: 1, filename: file.name, percent });
+      const uploaded = await processAndUploadFile(file, (percent, stage) => {
+        setUploadProgress({ current: 0, total: 1, filename: file.name, percent, stage });
       });
       const updated = [...images];
       updated[replaceIndex] = uploaded.url;
       onChange(updated);
       if (uploaded.type === 'video') {
-        showNotification(`Gallery item #${replaceIndex + 1} replaced with MP4 video.`);
+        showNotification(`Gallery item #${replaceIndex + 1} replaced with product video.`);
       } else {
         showNotification(
           replaceIndex === 0
@@ -350,7 +371,7 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
         ref={multiFileInputRef}
         type="file"
         multiple
-        accept="image/*,video/mp4,.mp4"
+        accept="image/*,video/mp4,video/quicktime,video/x-m4v,video/m4v,video/webm,.mp4,.mov,.m4v,.webm"
         className="hidden"
         onChange={handleMultiFileSelect}
       />
@@ -358,14 +379,14 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
         ref={videoFileInputRef}
         type="file"
         multiple
-        accept="video/mp4,.mp4"
+        accept="video/mp4,video/quicktime,video/x-m4v,video/m4v,video/webm,video/*,.mp4,.mov,.m4v,.webm"
         className="hidden"
         onChange={handleVideoFileSelect}
       />
       <input
         ref={singleReplaceRef}
         type="file"
-        accept="image/*,video/mp4,.mp4"
+        accept="image/*,video/mp4,video/quicktime,video/x-m4v,video/m4v,video/webm,.mp4,.mov,.m4v,.webm"
         className="hidden"
         onChange={handleReplaceFileSelect}
       />
@@ -391,6 +412,8 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
                 <span>
                   {uploadProgress && uploadProgress.total > 1
                     ? `Uploading media (${uploadProgress.current} of ${uploadProgress.total} completed)...`
+                    : uploadProgress?.filename && uploadProgress?.stage === 'processing'
+                    ? `Optimizing "${uploadProgress.filename}" for playback across all devices...`
                     : uploadProgress?.filename
                     ? `Uploading "${uploadProgress.filename}"${typeof uploadProgress.percent === 'number' ? ` (${uploadProgress.percent}%)` : ''}...`
                     : 'Uploading media to permanent storage...'}
@@ -399,7 +422,7 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
             )}
           </div>
           <p className="text-[11px] text-stone-500 font-light mt-0.5">
-            Upload product photos and MP4 videos. Videos appear directly inside the product gallery on the storefront.
+            Upload product photos and videos (MP4, MOV, M4V, WebM — iPhone Photos &amp; Files supported).
           </p>
         </div>
 
@@ -431,27 +454,38 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
             disabled={isUploading}
             onClick={() => videoFileInputRef.current?.click()}
             className="px-3 py-1.5 bg-stone-800 text-white hover:bg-black text-[11px] tracking-wider uppercase font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
-            title="Upload one or more MP4 product videos"
+            title="Upload one or more product videos (MP4, MOV, M4V, WebM)"
           >
             <Video className="w-3 h-3" />
-            <span>Add Video (MP4)</span>
+            <span>Add Video</span>
           </button>
         </div>
       </div>
 
       {/* Upload Progress Bar */}
       {isUploading && uploadProgress && (uploadProgress.total > 1 || typeof uploadProgress.percent === 'number') && (
-        <div className="w-full bg-stone-200 h-1.5 overflow-hidden rounded-xs">
-          <div
-            className="bg-black h-full transition-all duration-300 ease-out"
-            style={{
-              width: `${
-                typeof uploadProgress.percent === 'number'
-                  ? Math.max(5, uploadProgress.percent)
-                  : Math.max(5, Math.round((uploadProgress.current / uploadProgress.total) * 100))
-              }%`
-            }}
-          />
+        <div className="space-y-1">
+          <div className="w-full bg-stone-200 h-1.5 overflow-hidden rounded-xs">
+            <div
+              className={`h-full transition-all duration-300 ease-out ${
+                uploadProgress.stage === 'processing' ? 'bg-amber-500 animate-pulse' : 'bg-black'
+              }`}
+              style={{
+                width: `${
+                  typeof uploadProgress.percent === 'number'
+                    ? Math.max(5, uploadProgress.percent)
+                    : Math.max(5, Math.round((uploadProgress.current / uploadProgress.total) * 100))
+                }%`
+              }}
+            />
+          </div>
+          {uploadProgress.filename && (
+            <p className="text-[10px] text-stone-500">
+              {uploadProgress.stage === 'processing'
+                ? 'Preserving quality & preparing video for iPhone, Android, and desktop playback...'
+                : `Uploading ${uploadProgress.filename} (${uploadProgress.percent ?? 0}%)`}
+            </p>
+          )}
         </div>
       )}
 
@@ -545,7 +579,7 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
             No Photos or Videos Added Yet
           </p>
           <p className="text-[11px] text-stone-400 font-light max-w-sm mx-auto mb-4">
-            Upload high-resolution photos and MP4 videos of this jewellery piece to display in the product gallery.
+            Upload high-resolution photos and videos (MP4, MOV, M4V, WebM) of this jewellery piece to display in the product gallery.
           </p>
           <div className="flex items-center justify-center gap-2">
             <button
@@ -560,7 +594,7 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
               onClick={() => videoFileInputRef.current?.click()}
               className="px-4 py-2 bg-stone-800 text-white hover:bg-black text-xs uppercase tracking-wider font-medium cursor-pointer transition-colors"
             >
-              Upload Video (MP4)
+              Upload Video
             </button>
           </div>
         </div>
@@ -629,7 +663,7 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
                   {/* Primary Action Button */}
                   {isVideo ? (
                     <div className="w-full py-1 bg-stone-800 text-stone-100 text-[9px] font-semibold uppercase tracking-wider text-center border-t border-stone-700">
-                      MP4 Product Video
+                      Product Video
                     </div>
                   ) : !isCover ? (
                     <button
@@ -680,7 +714,7 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
                         singleReplaceRef.current?.click();
                       }}
                       className="px-1.5 py-0.5 text-[9px] text-stone-700 hover:text-black hover:bg-stone-200 uppercase tracking-wider font-medium cursor-pointer transition-colors"
-                      title={isVideo ? 'Replace with new photo or MP4 video' : 'Replace with new photo or MP4 video'}
+                      title="Replace with new photo or video (MP4, MOV, M4V, WebM)"
                     >
                       Replace
                     </button>
@@ -711,7 +745,7 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
             className="text-[11px] text-stone-500 hover:text-black tracking-wider uppercase font-medium inline-flex items-center gap-1.5 cursor-pointer underline"
           >
             <LinkIcon className="w-3 h-3" />
-            <span>Or paste direct photo or MP4 URL</span>
+            <span>Or paste direct photo or video URL</span>
           </button>
         ) : (
           <div className="w-full flex items-center gap-2">
@@ -719,7 +753,7 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
               type="url"
               value={manualUrl}
               onChange={e => setManualUrl(e.target.value)}
-              placeholder="https://... (.jpg, .png, .mp4)"
+              placeholder="https://... (.jpg, .png, .mp4, .mov, .m4v, .webm)"
               className="flex-1 bg-white border border-stone-300 p-2 text-xs text-black focus:border-black focus:outline-none"
             />
             <button

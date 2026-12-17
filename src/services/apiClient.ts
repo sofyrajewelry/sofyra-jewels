@@ -71,31 +71,60 @@ export const apiClient = {
     }
   },
 
-  // 1b. Permanent MP4 Video Upload via binary stream (avoids base64 bloat and tracks progress)
+  // 1b. Permanent Video Upload via binary stream (supports MP4, MOV, M4V, WebM with upload & optimization progress)
   async uploadVideo(
     file: File | Blob,
     filename?: string,
-    onProgress?: (percent: number) => void
+    onProgress?: (percent: number, stage?: 'uploading' | 'processing') => void
   ): Promise<{ success: boolean; url?: string; error?: string }> {
     try {
-      const targetName = filename || (file instanceof File ? file.name : 'product-video.mp4');
+      const inferVideoContentType = (name: string, blobType: string): string => {
+        const lowerName = name.toLowerCase();
+        if (lowerName.endsWith('.mov') || blobType === 'video/quicktime') return 'video/quicktime';
+        if (lowerName.endsWith('.m4v') || blobType === 'video/x-m4v' || blobType === 'video/m4v') return 'video/x-m4v';
+        if (lowerName.endsWith('.webm') || blobType === 'video/webm') return 'video/webm';
+        if (lowerName.endsWith('.mp4') || blobType === 'video/mp4') return 'video/mp4';
+        if (blobType && blobType.startsWith('video/')) return blobType;
+        return 'application/octet-stream';
+      };
+
+      const rawBlobType = (file.type || '').split(';')[0].trim().toLowerCase();
+      let targetName = filename || (file instanceof File && file.name ? file.name : '');
+      if (!targetName) {
+        if (rawBlobType === 'video/quicktime') targetName = 'product-video.mov';
+        else if (rawBlobType === 'video/webm') targetName = 'product-video.webm';
+        else if (rawBlobType === 'video/x-m4v' || rawBlobType === 'video/m4v') targetName = 'product-video.m4v';
+        else targetName = 'product-video.mp4';
+      } else if (!/\.[a-z0-9]+$/i.test(targetName)) {
+        if (rawBlobType === 'video/quicktime') targetName += '.mov';
+        else if (rawBlobType === 'video/webm') targetName += '.webm';
+        else if (rawBlobType === 'video/x-m4v' || rawBlobType === 'video/m4v') targetName += '.m4v';
+        else targetName += '.mp4';
+      }
+
+      const contentType = inferVideoContentType(targetName, rawBlobType);
 
       return await new Promise((resolve) => {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', '/api/upload', true);
+        xhr.timeout = 180000;
 
         const authHeaders = getAuthHeader();
         Object.entries(authHeaders).forEach(([k, v]) => {
           xhr.setRequestHeader(k, v);
         });
-        xhr.setRequestHeader('Content-Type', 'video/mp4');
+        xhr.setRequestHeader('Content-Type', contentType);
         xhr.setRequestHeader('x-file-name', encodeURIComponent(targetName));
 
         if (xhr.upload && onProgress) {
           xhr.upload.onprogress = (event) => {
             if (event.lengthComputable && event.total > 0) {
-              onProgress(Math.round((event.loaded / event.total) * 100));
+              const pct = Math.min(99, Math.round((event.loaded / event.total) * 100));
+              onProgress(pct, 'uploading');
             }
+          };
+          xhr.upload.onload = () => {
+            onProgress(100, 'processing');
           };
         }
 
@@ -110,6 +139,8 @@ export const apiClient = {
                 data.message ||
                 (xhr.status === 401
                   ? 'Administrator authentication required'
+                  : xhr.status === 413
+                  ? 'Video exceeds the 150MB upload limit. Please trim or compress the video and try again.'
                   : `Server error (HTTP ${xhr.status})`);
               resolve({ success: false, error: errMsg });
             }
@@ -119,7 +150,11 @@ export const apiClient = {
         };
 
         xhr.onerror = () => {
-          resolve({ success: false, error: 'Network error during video upload' });
+          resolve({ success: false, error: 'Network error during video upload. Please check your connection and try again.' });
+        };
+
+        xhr.ontimeout = () => {
+          resolve({ success: false, error: 'Video upload timed out. Please try a shorter or smaller clip.' });
         };
 
         xhr.send(file);

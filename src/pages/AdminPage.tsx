@@ -3414,7 +3414,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   Photos &amp; Videos for {quickImageProduct.name}
                 </h3>
                 <p className="text-xs text-stone-500 font-light mt-0.5">
-                  Upload photos or MP4 videos, select the primary cover image (displayed in <strong>BEST SELLERS</strong> on the homepage), reorder, or replace existing media.
+                  Upload photos or videos (MP4, MOV, M4V, WebM), select the primary cover image (displayed in <strong>BEST SELLERS</strong> on the homepage), reorder, or replace existing media.
                 </p>
               </div>
               <button

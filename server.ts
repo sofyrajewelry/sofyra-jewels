@@ -1,8 +1,13 @@
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import crypto from 'crypto';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { createServer as createViteServer } from 'vite';
+
+const execFileAsync = promisify(execFile);
 import { sendNewOrderEmail } from './src/services/emailService';
 import {
   INITIAL_PRODUCTS,
@@ -583,24 +588,245 @@ function requireAdmin(req: express.Request, res: express.Response, next: express
 // REST API ROUTES
 // ---------------------------------------------------------------------------
 
-// 1. Media Upload Endpoint (Supports JSON base64 images & raw binary MP4 videos)
+// Video format helpers for universal playback across iPhone, Android, and desktop
+const SUPPORTED_VIDEO_EXTS = new Set(['mp4', 'mov', 'm4v', 'webm']);
+const SUPPORTED_VIDEO_MIMES = new Set([
+  'video/mp4',
+  'video/quicktime',
+  'video/x-m4v',
+  'video/m4v',
+  'video/webm'
+]);
+
+function hasVideoMagicBytes(buffer: Buffer): { matched: boolean; detectedExt?: 'mp4' | 'mov' | 'webm' } {
+  if (buffer.length < 12) return { matched: false };
+
+  // WebM / Matroska EBML header: 1A 45 DF A3
+  if (buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3) {
+    return { matched: true, detectedExt: 'webm' };
+  }
+
+  // ISO Base Media / QuickTime box types at bytes 4..8
+  const boxType = buffer.subarray(4, 8).toString('ascii');
+  if (boxType === 'ftyp') {
+    const majorBrand = buffer.subarray(8, 12).toString('ascii');
+    if (majorBrand === 'qt  ') {
+      return { matched: true, detectedExt: 'mov' };
+    }
+    return { matched: true, detectedExt: 'mp4' };
+  }
+
+  // Classic QuickTime MOV atoms without leading ftyp
+  if (boxType === 'moov' || boxType === 'mdat' || boxType === 'wide' || boxType === 'free' || boxType === 'skip' || boxType === 'pnot') {
+    return { matched: true, detectedExt: 'mov' };
+  }
+
+  return { matched: false };
+}
+
+interface FfprobeStream {
+  codec_type?: string;
+  codec_name?: string;
+  pix_fmt?: string;
+}
+
+async function normalizeVideoForWebPlayback(
+  inputBuffer: Buffer,
+  inputExtHint: string
+): Promise<{ buffer: Buffer; ext: string; mimeType: string; transcoded: boolean }> {
+  const safeExt = SUPPORTED_VIDEO_EXTS.has(inputExtHint) ? inputExtHint : 'mp4';
+  const tempToken = crypto.randomUUID();
+  const tempInputPath = path.join(os.tmpdir(), `sofyra-vid-in-${tempToken}.${safeExt}`);
+  const tempOutputPath = path.join(os.tmpdir(), `sofyra-vid-out-${tempToken}.mp4`);
+
+  try {
+    fs.writeFileSync(tempInputPath, inputBuffer);
+
+    let videoStream: FfprobeStream | undefined;
+    let audioStream: FfprobeStream | undefined;
+    let probeSucceeded = false;
+
+    try {
+      const { stdout } = await execFileAsync(
+        'ffprobe',
+        [
+          '-v', 'error',
+          '-show_entries', 'format=format_name',
+          '-show_entries', 'stream=codec_type,codec_name,pix_fmt',
+          '-of', 'json',
+          tempInputPath
+        ],
+        { timeout: 20000, maxBuffer: 2 * 1024 * 1024 }
+      );
+      const parsed = JSON.parse(stdout || '{}');
+      const streams: FfprobeStream[] = Array.isArray(parsed.streams) ? parsed.streams : [];
+      videoStream = streams.find((s) => s.codec_type === 'video');
+      audioStream = streams.find((s) => s.codec_type === 'audio');
+      probeSucceeded = true;
+    } catch (probeErr: any) {
+      // If ffprobe binary itself is missing (ENOENT), handle gracefully below; otherwise invalid media
+      if (probeErr?.code !== 'ENOENT') {
+        throw new Error('The selected video file appears corrupted or cannot be read. Please export or re-save it as MP4 or MOV and try again.');
+      }
+    }
+
+    if (probeSucceeded && !videoStream) {
+      throw new Error('The selected file does not contain a valid video track.');
+    }
+
+    const vCodec = (videoStream?.codec_name || '').toLowerCase();
+    const pixFmt = (videoStream?.pix_fmt || '').toLowerCase();
+    const aCodec = (audioStream?.codec_name || '').toLowerCase();
+
+    const isCompatibleH264 = vCodec === 'h264' && (pixFmt === 'yuv420p' || pixFmt === 'yuvj420p' || pixFmt === '');
+    const isCompatibleAudio = !audioStream || aCodec === 'aac' || aCodec === 'mp3';
+
+    try {
+      if (probeSucceeded && isCompatibleH264 && isCompatibleAudio) {
+        // Lossless remux to fast-start MP4 (preserves 100% original video & audio quality)
+        await execFileAsync(
+          'ffmpeg',
+          [
+            '-y',
+            '-i', tempInputPath,
+            '-map', '0:v:0',
+            '-map', '0:a:0?',
+            '-c', 'copy',
+            '-movflags', '+faststart',
+            tempOutputPath
+          ],
+          { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }
+        );
+        const outBuf = fs.readFileSync(tempOutputPath);
+        if (outBuf.length > 0) {
+          return { buffer: outBuf, ext: 'mp4', mimeType: 'video/mp4', transcoded: false };
+        }
+      } else if (probeSucceeded && isCompatibleH264 && !isCompatibleAudio) {
+        // Lossless video copy + convert audio (e.g. PCM/ALAC from MOV) to AAC for browser compatibility
+        await execFileAsync(
+          'ffmpeg',
+          [
+            '-y',
+            '-i', tempInputPath,
+            '-map', '0:v:0',
+            '-map', '0:a:0?',
+            '-c:v', 'copy',
+            '-c:a', 'aac',
+            '-b:a', '192k',
+            '-ac', '2',
+            '-movflags', '+faststart',
+            tempOutputPath
+          ],
+          { timeout: 90000, maxBuffer: 10 * 1024 * 1024 }
+        );
+        const outBuf = fs.readFileSync(tempOutputPath);
+        if (outBuf.length > 0) {
+          return { buffer: outBuf, ext: 'mp4', mimeType: 'video/mp4', transcoded: true };
+        }
+      } else if (probeSucceeded) {
+        // Convert HEVC/H.265 (common on iPhone MOV), HDR 10-bit, ProRes, or VP8/VP9 (WebM)
+        // into high-quality, visually near-lossless H.264/AAC MP4 compatible with iPhone, Android & desktop
+        await execFileAsync(
+          'ffmpeg',
+          [
+            '-y',
+            '-i', tempInputPath,
+            '-map', '0:v:0',
+            '-map', '0:a:0?',
+            '-c:v', 'libx264',
+            '-crf', '17',
+            '-preset', 'medium',
+            '-pix_fmt', 'yuv420p',
+            '-profile:v', 'high',
+            '-level:v', '4.1',
+            '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+            '-c:a', 'aac',
+            '-b:a', '192k',
+            '-ac', '2',
+            '-movflags', '+faststart',
+            tempOutputPath
+          ],
+          { timeout: 150000, maxBuffer: 10 * 1024 * 1024 }
+        );
+        const outBuf = fs.readFileSync(tempOutputPath);
+        if (outBuf.length > 0) {
+          return { buffer: outBuf, ext: 'mp4', mimeType: 'video/mp4', transcoded: true };
+        }
+      }
+    } catch (ffmpegErr: any) {
+      if (ffmpegErr?.code !== 'ENOENT') {
+        // If input is already H.264 MP4, allow lossless passthrough; otherwise surface clear conversion error
+        if (safeExt === 'mp4' && isCompatibleH264) {
+          return { buffer: inputBuffer, ext: 'mp4', mimeType: 'video/mp4', transcoded: false };
+        }
+        throw new Error('Could not convert this video for cross-device web playback. Please try a shorter clip or MP4/MOV/M4V/WebM format.');
+      }
+    }
+
+    // Fallback when ffmpeg is unavailable in runtime: keep original supported format cleanly
+    const fallbackMime =
+      safeExt === 'mov'
+        ? 'video/quicktime'
+        : safeExt === 'webm'
+        ? 'video/webm'
+        : 'video/mp4';
+    return { buffer: inputBuffer, ext: safeExt, mimeType: fallbackMime, transcoded: false };
+  } finally {
+    try {
+      if (fs.existsSync(tempInputPath)) fs.unlinkSync(tempInputPath);
+    } catch {}
+    try {
+      if (fs.existsSync(tempOutputPath)) fs.unlinkSync(tempOutputPath);
+    } catch {}
+  }
+}
+
+const rawVideoUploadMiddleware = express.raw({
+  type: [
+    'video/mp4',
+    'video/quicktime',
+    'video/x-m4v',
+    'video/m4v',
+    'video/webm',
+    'video/*',
+    'application/octet-stream'
+  ],
+  limit: '150mb'
+});
+
+// 1. Media Upload Endpoint (Supports JSON base64 images & raw binary MP4/MOV/M4V/WebM videos)
 app.post(
   '/api/upload',
   requireAdmin,
-  express.raw({ type: ['video/mp4', 'video/*', 'application/octet-stream'], limit: '100mb' }),
-  (req, res) => {
+  (req, res, next) => {
+    rawVideoUploadMiddleware(req, res, (err: any) => {
+      if (err) {
+        if (err.type === 'entity.too.large' || err.status === 413) {
+          return res.status(413).json({
+            error: 'Video file exceeds the 150MB upload limit. Please trim or compress the video and try again.'
+          });
+        }
+        return res.status(400).json({ error: err.message || 'Invalid upload payload' });
+      }
+      next();
+    });
+  },
+  async (req, res) => {
     try {
       let buffer: Buffer;
       let mimeType = 'image/jpeg';
       let rawFilename: string | undefined;
       let isVideo = false;
       let base64DataForStore: string | undefined;
+      let videoExtHint = 'mp4';
 
       if (Buffer.isBuffer(req.body)) {
-        // Raw binary upload (optimized for MP4 video files without base64 bloat)
+        // Raw binary upload (optimized for MP4/MOV/M4V/WebM video files without base64 bloat)
         buffer = req.body;
         if (buffer.length === 0) {
-          return res.status(400).json({ error: 'Uploaded video file is empty' });
+          return res.status(400).json({
+            error: 'Uploaded video file is empty. If selecting from iCloud on iPhone, ensure the video is downloaded first.'
+          });
         }
 
         const headerName = req.headers['x-file-name'];
@@ -614,17 +840,35 @@ app.post(
           rawFilename = req.query.filename;
         }
 
-        const contentTypeHeader = String(req.headers['content-type'] || '').toLowerCase();
-        const isMp4Signature =
-          buffer.length >= 12 && buffer.subarray(4, 8).toString('ascii') === 'ftyp';
+        const contentTypeHeader = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+        const extFromName = rawFilename ? path.extname(rawFilename).replace('.', '').toLowerCase() : '';
+        const magic = hasVideoMagicBytes(buffer);
 
-        if (!isMp4Signature && !contentTypeHeader.includes('video/mp4')) {
+        const isAllowedExt = SUPPORTED_VIDEO_EXTS.has(extFromName);
+        const isAllowedMime = SUPPORTED_VIDEO_MIMES.has(contentTypeHeader);
+
+        if (!isAllowedExt && !isAllowedMime && !magic.matched) {
           return res.status(400).json({
-            error: 'Only valid MP4 video files (.mp4) are supported for video upload.'
+            error: 'Unsupported video format. Please upload MP4, MOV, M4V, or WebM videos.'
           });
         }
 
-        mimeType = 'video/mp4';
+        videoExtHint = isAllowedExt
+          ? extFromName
+          : magic.detectedExt ||
+            (contentTypeHeader === 'video/quicktime'
+              ? 'mov'
+              : contentTypeHeader === 'video/webm'
+              ? 'webm'
+              : contentTypeHeader.includes('m4v')
+              ? 'm4v'
+              : 'mp4');
+
+        // Normalize video (lossless faststart remux for H.264, high-quality H.264/AAC MP4 for HEVC MOV / WebM)
+        const normalized = await normalizeVideoForWebPlayback(buffer, videoExtHint);
+        buffer = normalized.buffer;
+        videoExtHint = normalized.ext;
+        mimeType = normalized.mimeType;
         isVideo = true;
       } else {
         const { image, filename } = req.body || {};
@@ -656,24 +900,37 @@ app.post(
           return res.status(400).json({ error: 'Uploaded media data is empty or invalid' });
         }
 
-        isVideo = mimeType.startsWith('video/') || Boolean(rawFilename && /\.mp4$/i.test(rawFilename));
+        const extFromName = rawFilename ? path.extname(rawFilename).replace('.', '').toLowerCase() : '';
+        isVideo = mimeType.startsWith('video/') || SUPPORTED_VIDEO_EXTS.has(extFromName);
         if (!isVideo) {
           base64DataForStore = base64Data;
         } else {
-          mimeType = 'video/mp4';
+          const hint = SUPPORTED_VIDEO_EXTS.has(extFromName)
+            ? extFromName
+            : mimeType.includes('quicktime')
+            ? 'mov'
+            : mimeType.includes('webm')
+            ? 'webm'
+            : mimeType.includes('m4v')
+            ? 'm4v'
+            : 'mp4';
+          const normalized = await normalizeVideoForWebPlayback(buffer, hint);
+          buffer = normalized.buffer;
+          videoExtHint = normalized.ext;
+          mimeType = normalized.mimeType;
         }
       }
 
-      let ext = isVideo ? 'mp4' : 'jpg';
-      if (isVideo) {
-        ext = 'mp4';
-      } else if (mimeType.includes('png')) ext = 'png';
-      else if (mimeType.includes('webp')) ext = 'webp';
-      else if (mimeType.includes('gif')) ext = 'gif';
-      else if (mimeType.includes('svg')) ext = 'svg';
-      else if (rawFilename && /\.(png|jpe?g|webp|gif|svg)$/i.test(rawFilename)) {
-        const match = rawFilename.match(/\.(png|jpe?g|webp|gif|svg)$/i);
-        if (match) ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
+      let ext = isVideo ? videoExtHint : 'jpg';
+      if (!isVideo) {
+        if (mimeType.includes('png')) ext = 'png';
+        else if (mimeType.includes('webp')) ext = 'webp';
+        else if (mimeType.includes('gif')) ext = 'gif';
+        else if (mimeType.includes('svg')) ext = 'svg';
+        else if (rawFilename && /\.(png|jpe?g|webp|gif|svg)$/i.test(rawFilename)) {
+          const match = rawFilename.match(/\.(png|jpe?g|webp|gif|svg)$/i);
+          if (match) ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
+        }
       }
 
       const baseOnly = rawFilename ? path.basename(rawFilename, path.extname(rawFilename)) : (isVideo ? 'video' : 'img');
@@ -719,7 +976,12 @@ app.post(
       });
     } catch (err: any) {
       console.error('Media upload error:', err);
-      return res.status(500).json({ error: err.message || 'Failed to process media upload' });
+      const isClientValidationErr =
+        typeof err?.message === 'string' &&
+        (err.message.includes('video') || err.message.includes('format') || err.message.includes('corrupted'));
+      return res.status(isClientValidationErr ? 400 : 500).json({
+        error: err.message || 'Failed to process media upload'
+      });
     }
   }
 );
