@@ -158,13 +158,7 @@ export default function App() {
   const [activePromoDiscount, setActivePromoDiscount] = useState<ActivePromotionDiscount | null>(null);
   const [latestOrder, setLatestOrder] = useState<Order | null>(null);
 
-  const hasShownPromoRef = useRef<boolean>((() => {
-    try {
-      return sessionStorage.getItem('sofyra_promo_popup_shown_v1') === '1';
-    } catch {
-      return false;
-    }
-  })());
+  const hasShownPromoRef = useRef<boolean>(false);
   const promoContextRef = useRef({ discounts, siteSettings, currentPage });
   promoContextRef.current = { discounts, siteSettings, currentPage };
 
@@ -286,36 +280,55 @@ export default function App() {
       if (e.detail) setHomepageContent(e.detail);
     };
     const onSiteSettingsUpdated = (e: any) => {
-      if (e.detail) setSiteSettings(e.detail);
+      if (e.detail) {
+        const prevSale = JSON.stringify(promoContextRef.current.siteSettings?.saleCountdown || null);
+        const nextSale = JSON.stringify(e.detail?.saleCountdown || null);
+        setSiteSettings(e.detail);
+        if (prevSale !== nextSale) {
+          hasShownPromoRef.current = false;
+        }
+      }
     };
     const onProductsUpdated = () => {
       setProducts(storageService.getProducts().map(p => ({ ...p })));
     };
     const onDiscountsUpdated = () => {
-      setDiscounts(storageService.getDiscounts());
+      const latest = storageService.getDiscounts();
+      setDiscounts(latest);
+      hasShownPromoRef.current = false;
+    };
+    const onWindowFocus = () => {
+      storageService.fetchDiscounts().then(discs => {
+        if (discs) setDiscounts(discs);
+      });
+      storageService.fetchSiteSettings().then(settings => {
+        if (settings) setSiteSettings(settings);
+      });
+    };
+    const onStorageSync = (e: StorageEvent) => {
+      if (e.key === 'sofyra_discounts_v1') {
+        storageService.fetchDiscounts().then(discs => {
+          if (discs) setDiscounts(discs);
+        });
+      } else if (e.key === 'sofyra_site_settings_v1') {
+        storageService.fetchSiteSettings().then(settings => {
+          if (settings) setSiteSettings(settings);
+        });
+      }
     };
     const onAddedToCart = () => {
       const { discounts: currentDiscounts, siteSettings: currentSettings, currentPage: activePage } = promoContextRef.current;
       if (activePage === 'checkout' || activePage === 'admin' || activePage === 'auth') return;
 
       if (hasShownPromoRef.current) return;
-      try {
-        if (sessionStorage.getItem('sofyra_promo_popup_shown_v1') === '1') {
-          hasShownPromoRef.current = true;
-          return;
-        }
-      } catch {}
 
       const resolved = getActivePromotionDiscount({
-        discounts: currentDiscounts.length > 0 ? currentDiscounts : storageService.getDiscounts(),
-        saleCountdown: currentSettings?.saleCountdown || storageService.getSiteSettings()?.saleCountdown
+        discounts: currentDiscounts,
+        saleCountdown: currentSettings?.saleCountdown
       });
 
       if (resolved) {
         hasShownPromoRef.current = true;
-        try {
-          sessionStorage.setItem('sofyra_promo_popup_shown_v1', '1');
-        } catch {}
         setActivePromoDiscount(resolved);
         setIsPromoPopupOpen(true);
       } else {
@@ -327,6 +340,8 @@ export default function App() {
     window.addEventListener('sofyra:site-settings-updated', onSiteSettingsUpdated);
     window.addEventListener('sofyra:products-updated', onProductsUpdated);
     window.addEventListener('sofyra:discounts-updated', onDiscountsUpdated);
+    window.addEventListener('focus', onWindowFocus);
+    window.addEventListener('storage', onStorageSync);
     window.addEventListener('sofyra:added-to-cart', onAddedToCart);
 
     return () => {
@@ -335,9 +350,23 @@ export default function App() {
       window.removeEventListener('sofyra:site-settings-updated', onSiteSettingsUpdated);
       window.removeEventListener('sofyra:products-updated', onProductsUpdated);
       window.removeEventListener('sofyra:discounts-updated', onDiscountsUpdated);
+      window.removeEventListener('focus', onWindowFocus);
+      window.removeEventListener('storage', onStorageSync);
       window.removeEventListener('sofyra:added-to-cart', onAddedToCart);
     };
   }, []);
+
+  // Keep open promo popup synchronized if Admin edits/disables discounts
+  useEffect(() => {
+    const resolved = getActivePromotionDiscount({
+      discounts,
+      saleCountdown: siteSettings?.saleCountdown
+    });
+    setActivePromoDiscount(resolved);
+    if (!resolved && isPromoPopupOpen) {
+      setIsPromoPopupOpen(false);
+    }
+  }, [discounts, siteSettings, isPromoPopupOpen]);
 
   // Sync products when modified in Admin
   const handleRefreshProducts = async () => {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Check, X } from 'lucide-react';
 import { useCart } from '../context/CartContext';
@@ -18,12 +18,19 @@ export const PromoDiscountPopup: React.FC<PromoDiscountPopupProps> = ({
 }) => {
   const { setIsCartDrawerOpen } = useCart();
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setCopied(false);
       setIsCartDrawerOpen(false);
     }
+    return () => {
+      if (copyTimerRef.current) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
   }, [isOpen, discountCode, setIsCartDrawerOpen]);
 
   useEffect(() => {
@@ -56,7 +63,15 @@ export const PromoDiscountPopup: React.FC<PromoDiscountPopupProps> = ({
       document.execCommand('copy');
       document.body.removeChild(tempInput);
     }
+
     setCopied(true);
+    if (copyTimerRef.current) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopied(false);
+      copyTimerRef.current = null;
+    }, 2000);
   };
 
   const shouldShow = isOpen && Boolean(discountCode);
@@ -70,13 +85,13 @@ export const PromoDiscountPopup: React.FC<PromoDiscountPopupProps> = ({
           aria-modal="false"
           aria-labelledby="sofyra-promo-popup-heading"
         >
-          {/* Floating white card matching reference without blocking full-screen overlay */}
+          {/* Floating white card matching existing design without full-screen overlay */}
           <motion.div
             initial={{ opacity: 0, y: -14, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -10, scale: 0.98 }}
             transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            className="pointer-events-auto relative w-full max-w-[430px] sm:max-w-[470px] bg-white text-black rounded-2xl border border-neutral-200/80 shadow-[0_14px_40px_rgba(0,0,0,0.14),0_2px_10px_rgba(0,0,0,0.06)] px-4 py-4 sm:px-5 sm:py-4.5"
+            className="pointer-events-auto relative w-full max-w-[430px] sm:max-w-[490px] bg-white text-black rounded-2xl border border-neutral-200/80 shadow-[0_14px_40px_rgba(0,0,0,0.14),0_2px_10px_rgba(0,0,0,0.06)] px-4 py-4 sm:px-5 sm:py-4.5"
           >
             {/* Close (X) icon in top-right corner */}
             <button
@@ -109,35 +124,27 @@ export const PromoDiscountPopup: React.FC<PromoDiscountPopupProps> = ({
                   Enjoy {discountPercentage}% OFF your order. Use the code below at checkout.
                 </p>
 
-                {/* Dashed-outline code box with COPY button + black Got it button on the right */}
+                {/* Dashed-outline code box with COPY CODE button */}
                 <div className="mt-3.5 flex items-center justify-between gap-2.5 flex-wrap">
-                  <div className="inline-flex items-center gap-2.5 border-[1.5px] border-dashed border-neutral-700 rounded-md px-3 py-2 bg-white">
+                  <div className="inline-flex items-center gap-2.5 border-[1.5px] border-dashed border-neutral-700 rounded-md px-3 py-2 bg-white max-w-full">
                     <button
                       type="button"
                       onClick={handleCopyCode}
-                      className="text-[11px] font-medium tracking-[0.08em] uppercase text-neutral-500 hover:text-black transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1"
+                      className="text-[11px] font-semibold tracking-[0.06em] uppercase text-neutral-600 hover:text-black transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1"
                     >
                       {copied ? (
-                        <span className="text-emerald-700 font-semibold normal-case tracking-normal inline-flex items-center gap-1">
+                        <span className="text-emerald-700 font-semibold inline-flex items-center gap-1">
                           <Check className="w-3 h-3" />
-                          Copied!
+                          <span>COPIED!</span>
                         </span>
                       ) : (
-                        <span>COPY</span>
+                        <span>COPY CODE</span>
                       )}
                     </button>
                     <span className="text-[13px] font-bold tracking-[0.06em] uppercase text-black select-all">
                       {discountCode}
                     </span>
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="px-4 py-2 bg-black text-white hover:bg-neutral-800 active:scale-[0.98] transition-all rounded-md text-[12px] font-medium cursor-pointer shrink-0"
-                  >
-                    Got it
-                  </button>
                 </div>
               </div>
             </div>

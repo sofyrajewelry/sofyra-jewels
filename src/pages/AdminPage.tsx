@@ -2546,9 +2546,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   type="button"
                   disabled={isSavingDiscounts}
                   onClick={async () => {
+                    const cleaned = discounts
+                      .map(d => ({
+                        ...d,
+                        code: (d.code || '').trim().toUpperCase(),
+                        percentage: Math.min(100, Math.max(1, Number(d.percentage) || 10))
+                      }))
+                      .filter(d => d.code.length > 0);
                     setIsSavingDiscounts(true);
                     try {
-                      const saved = await storageService.saveAllDiscounts(discounts);
+                      const saved = await storageService.saveAllDiscounts(cleaned);
                       setDiscounts(saved);
                       setSuccessToast('Discount codes saved and synchronized with server!');
                       setTimeout(() => setSuccessToast(null), 3500);
@@ -2571,15 +2578,24 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   const isCodeActive = disc.enabled !== false && disc.active !== false;
                   return (
                   <div
-                    key={disc.code}
+                    key={disc.id || idx}
                     className={`flex flex-col sm:flex-row sm:items-center justify-between p-4 border text-xs gap-3 ${
                       isCodeActive ? 'bg-white border-stone-200' : 'bg-stone-50 border-stone-200 opacity-60'
                     }`}
                   >
                     <div className="flex items-center gap-3">
-                      <span className="font-mono font-bold text-sm tracking-wider uppercase text-black bg-stone-100 px-2.5 py-1 border border-stone-300">
-                        {disc.code}
-                      </span>
+                      <input
+                        type="text"
+                        value={disc.code}
+                        onChange={(e) => {
+                          const val = e.target.value.toUpperCase().replace(/\s+/g, '');
+                          const updated = [...discounts];
+                          updated[idx] = { ...updated[idx], code: val };
+                          setDiscounts(updated);
+                        }}
+                        aria-label="Discount code"
+                        className="w-32 sm:w-36 font-mono font-bold text-sm tracking-wider uppercase text-black bg-stone-100 px-2.5 py-1 border border-stone-300 focus:outline-none focus:border-black"
+                      />
                       <div>
                         <div className="font-semibold text-black">
                           {disc.percentage}% Off Orders
@@ -2627,7 +2643,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                         {isCodeActive ? 'Active' : 'Disabled'}
                       </button>
 
-                      {disc.code !== 'WELCOME10' && (
+                      {discounts.length > 1 && (
                         <button
                           type="button"
                           onClick={() => {
