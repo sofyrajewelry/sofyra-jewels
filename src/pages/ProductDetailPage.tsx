@@ -32,9 +32,13 @@ import {
   AlertTriangle,
   Loader2
 } from 'lucide-react';
-import { isVideoUrl, getVideoPosterUrl } from '../utils/media';
+import { isVideoUrl, getVideoPosterUrl, getPrimaryProductImage } from '../utils/media';
 
-const VideoThumbnailMedia: React.FC<{ mediaUrl: string; alt: string }> = ({ mediaUrl, alt }) => {
+const VideoThumbnailMedia: React.FC<{ mediaUrl: string; alt: string; fallbackImageUrl?: string }> = ({
+  mediaUrl,
+  alt,
+  fallbackImageUrl
+}) => {
   const posterUrl = getVideoPosterUrl(mediaUrl);
   const [posterFailed, setPosterFailed] = useState(false);
 
@@ -50,15 +54,18 @@ const VideoThumbnailMedia: React.FC<{ mediaUrl: string; alt: string }> = ({ medi
     );
   }
 
-  return (
-    <video
-      src={`${mediaUrl}#t=0.1`}
-      preload="metadata"
-      muted
-      playsInline
-      className="w-full h-full object-cover bg-stone-200 pointer-events-none"
-    />
-  );
+  if (fallbackImageUrl) {
+    return (
+      <img
+        src={fallbackImageUrl}
+        alt={alt}
+        loading="lazy"
+        className="w-full h-full object-cover opacity-80 pointer-events-none"
+      />
+    );
+  }
+
+  return <div className="w-full h-full bg-stone-900 pointer-events-none" />;
 };
 
 interface ProductDetailPageProps {
@@ -91,6 +98,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   const [isVideoPlaying, setIsVideoPlaying] = useState(false);
   const [isVideoBuffering, setIsVideoBuffering] = useState(false);
   const [hasVideoLoadedFrame, setHasVideoLoadedFrame] = useState(false);
+  const [posterLoadFailed, setPosterLoadFailed] = useState(false);
   const [videoPlaybackError, setVideoPlaybackError] = useState<string | null>(null);
   const [isVideoMuted, setIsVideoMuted] = useState(false);
   const [isAddedFeedback, setIsAddedFeedback] = useState(false);
@@ -201,6 +209,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
     setIsVideoPlaying(false);
     setIsVideoBuffering(false);
     setHasVideoLoadedFrame(false);
+    setPosterLoadFailed(false);
     setVideoPlaybackError(null);
     if (videoRef.current && !videoRef.current.paused) {
       videoRef.current.pause();
@@ -496,6 +505,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
                           <VideoThumbnailMedia
                             mediaUrl={mediaUrl}
                             alt={`${product.name} video preview ${idx + 1}`}
+                            fallbackImageUrl={getPrimaryProductImage(product.images, product.image)}
                           />
                           <span className="absolute inset-0 flex items-center justify-center bg-black/20 pointer-events-none">
                             <span className="w-7 h-7 rounded-full bg-black/80 text-white flex items-center justify-center shadow-sm border border-white/30">
@@ -531,14 +541,16 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
                   {isActiveVideo ? (
                     <>
                       {(() => {
-                        const activePosterUrl = getVideoPosterUrl(activeMediaUrl);
+                        const rawPosterUrl = getVideoPosterUrl(activeMediaUrl);
+                        const activePosterUrl = rawPosterUrl && !posterLoadFailed ? rawPosterUrl : undefined;
                         return (
                           <>
                             {activePosterUrl && !hasVideoLoadedFrame && (
                               <img
                                 src={activePosterUrl}
                                 alt={product.name}
-                                className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none"
+                                onError={() => setPosterLoadFailed(true)}
+                                className="absolute inset-0 z-[2] w-full h-full object-cover object-center pointer-events-none"
                               />
                             )}
                             <video
@@ -555,11 +567,15 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
                                 setIsVideoBuffering(false);
                               }}
                               onCanPlay={() => setIsVideoBuffering(false)}
+                              onCanPlayThrough={() => setIsVideoBuffering(false)}
                               onWaiting={() => setIsVideoBuffering(true)}
                               onPlaying={() => {
                                 setIsVideoPlaying(true);
                                 setIsVideoBuffering(false);
                                 setHasVideoLoadedFrame(true);
+                              }}
+                              onTimeUpdate={() => {
+                                if (isVideoBuffering) setIsVideoBuffering(false);
                               }}
                               onPause={() => {
                                 setIsVideoPlaying(false);

@@ -168,6 +168,24 @@ export const apiClient = {
     }
   },
 
+  async uploadVideoPoster(videoUrl: string, posterDataUrl: string): Promise<{ success: boolean; posterUrl?: string }> {
+    try {
+      const res = await fetch('/api/upload-poster', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeader()
+        },
+        body: JSON.stringify({ videoUrl, image: posterDataUrl })
+      });
+      if (!res.ok) return { success: false };
+      const data = await res.json();
+      return { success: true, posterUrl: data.posterUrl };
+    } catch {
+      return { success: false };
+    }
+  },
+
   // 2. Homepage Content
   async getHomepage(): Promise<HomepageContent | null> {
     try {

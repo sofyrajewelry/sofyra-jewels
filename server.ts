@@ -6,8 +6,43 @@ import crypto from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { createServer as createViteServer } from 'vite';
+import ffmpegStatic from 'ffmpeg-static';
+import ffprobeStatic from 'ffprobe-static';
 
 const execFileAsync = promisify(execFile);
+
+const resolvedBinaryCache: Partial<Record<'ffmpeg' | 'ffprobe', string | null>> = {};
+
+async function resolveMediaBinary(tool: 'ffmpeg' | 'ffprobe'): Promise<string | null> {
+  if (resolvedBinaryCache[tool] !== undefined) {
+    return resolvedBinaryCache[tool] || null;
+  }
+
+  // 1. Prefer system binary if installed in PATH
+  try {
+    await execFileAsync(tool, ['-version'], { timeout: 5000 });
+    resolvedBinaryCache[tool] = tool;
+    return tool;
+  } catch {}
+
+  // 2. Fallback to bundled static Linux/macOS/Windows binary (critical on Hostinger where system ffmpeg is absent)
+  const bundledPath = tool === 'ffmpeg' ? ffmpegStatic : ffprobeStatic?.path;
+  if (bundledPath && fs.existsSync(bundledPath)) {
+    try {
+      fs.chmodSync(bundledPath, 0o755);
+    } catch {}
+    try {
+      await execFileAsync(bundledPath, ['-version'], { timeout: 5000 });
+      resolvedBinaryCache[tool] = bundledPath;
+      return bundledPath;
+    } catch (err) {
+      console.error(`Bundled ${tool} binary exists at ${bundledPath} but failed to run:`, err);
+    }
+  }
+
+  resolvedBinaryCache[tool] = null;
+  return null;
+}
 import { sendNewOrderEmail } from './src/services/emailService';
 import {
   INITIAL_PRODUCTS,
@@ -131,6 +166,7 @@ function syncMediaStore(): void {
   try {
     const files = fs.readdirSync(DATA_UPLOADS_DIR);
     for (const file of files) {
+      if (file.startsWith('.')) continue;
       const dataPath = path.join(DATA_UPLOADS_DIR, file);
       const publicPath = path.join(UPLOADS_DIR, file);
       const distPath = path.join(distUploadsDir, file);
@@ -178,6 +214,7 @@ function syncMediaStore(): void {
   try {
     const pubFiles = fs.readdirSync(UPLOADS_DIR);
     for (const file of pubFiles) {
+      if (file.startsWith('.')) continue;
       const publicPath = path.join(UPLOADS_DIR, file);
       const dataPath = path.join(DATA_UPLOADS_DIR, file);
       if (!fs.existsSync(dataPath)) {
@@ -219,9 +256,12 @@ syncMediaStore();
 
 // Generate a lightweight JPEG poster thumbnail from a video file
 async function generateVideoPosterFile(videoPath: string, posterPath: string): Promise<boolean> {
+  const ffmpegBin = await resolveMediaBinary('ffmpeg');
+  if (!ffmpegBin) return false;
+
   try {
     await execFileAsync(
-      'ffmpeg',
+      ffmpegBin,
       [
         '-y',
         '-ss', '0.15',
@@ -240,7 +280,7 @@ async function generateVideoPosterFile(videoPath: string, posterPath: string): P
 
   try {
     await execFileAsync(
-      'ffmpeg',
+      ffmpegBin,
       [
         '-y',
         '-ss', '0',
@@ -273,6 +313,9 @@ function getExplicitMediaContentType(filename: string): string | undefined {
 app.get(['/uploads/:filename', '/api/images/:filename'], async (req, res) => {
   const rawFilename = req.params.filename;
   const filename = path.basename(rawFilename); // Prevent path traversal attacks
+  if (!filename || filename.startsWith('.')) {
+    return res.status(404).setHeader('Content-Type', 'text/plain').send('Media not found');
+  }
 
   const setMediaCacheHeaders = () => {
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
@@ -475,6 +518,20 @@ function readStore(): StoreData {
         ? parsed.products
         : INITIAL_PRODUCTS;
 
+      const resolveOptimizedMediaUrl = (url: string): string => {
+        if (typeof url !== 'string' || !url.startsWith('/uploads/')) return url;
+        const match = url.match(/^\/uploads\/([a-zA-Z0-9._-]+)\.(mov|m4v|webm|3gp)(\?.*)?$/i);
+        if (!match) return url;
+        const mp4Name = `${match[1]}.mp4`;
+        if (
+          fs.existsSync(path.join(UPLOADS_DIR, mp4Name)) ||
+          fs.existsSync(path.join(DATA_UPLOADS_DIR, mp4Name))
+        ) {
+          return `/uploads/${mp4Name}`;
+        }
+        return url;
+      };
+
       const products = rawProducts.map((p: any) => {
         let cat = p.category;
         let sub = p.subcategory;
@@ -489,6 +546,7 @@ function readStore(): StoreData {
         }
         return {
           ...p,
+          images: Array.isArray(p.images) ? p.images.map(resolveOptimizedMediaUrl) : p.images,
           category: cat.toLowerCase(),
           subcategory: sub.toLowerCase(),
           sku: p.sku || `SOF-${p.id.toUpperCase()}`,
@@ -796,34 +854,39 @@ async function optimizeVideoFileForWebPlayback(
   const tempPosterPath = path.join(os.tmpdir(), `sofyra-vid-poster-${tempToken}.jpg`);
   const cleanupPaths = [tempOutputPath, tempPosterPath];
 
+  const ffmpegBin = await resolveMediaBinary('ffmpeg');
+  const ffprobeBin = await resolveMediaBinary('ffprobe');
+
   let videoStream: FfprobeStream | undefined;
   let audioStream: FfprobeStream | undefined;
   let formatBitrate = 0;
   let durationSec = 0;
   let probeSucceeded = false;
 
-  try {
-    const { stdout } = await execFileAsync(
-      'ffprobe',
-      [
-        '-v', 'error',
-        '-show_entries', 'format=format_name,duration,bit_rate',
-        '-show_entries', 'stream=codec_type,codec_name,pix_fmt,width,height,bit_rate,r_frame_rate',
-        '-of', 'json',
-        tempInputPath
-      ],
-      { timeout: 30000, maxBuffer: 4 * 1024 * 1024 }
-    );
-    const parsed = JSON.parse(stdout || '{}');
-    const streams: FfprobeStream[] = Array.isArray(parsed.streams) ? parsed.streams : [];
-    videoStream = streams.find((s) => s.codec_type === 'video');
-    audioStream = streams.find((s) => s.codec_type === 'audio');
-    formatBitrate = Number(parsed?.format?.bit_rate || 0);
-    durationSec = Number(parsed?.format?.duration || 0);
-    probeSucceeded = true;
-  } catch (probeErr: any) {
-    if (probeErr?.code !== 'ENOENT') {
-      throw new Error('The selected video file appears corrupted or cannot be read. Please export or re-save it as MP4 or MOV and try again.');
+  if (ffprobeBin) {
+    try {
+      const { stdout } = await execFileAsync(
+        ffprobeBin,
+        [
+          '-v', 'error',
+          '-show_entries', 'format=format_name,duration,bit_rate',
+          '-show_entries', 'stream=codec_type,codec_name,pix_fmt,width,height,bit_rate,r_frame_rate',
+          '-of', 'json',
+          tempInputPath
+        ],
+        { timeout: 30000, maxBuffer: 4 * 1024 * 1024 }
+      );
+      const parsed = JSON.parse(stdout || '{}');
+      const streams: FfprobeStream[] = Array.isArray(parsed.streams) ? parsed.streams : [];
+      videoStream = streams.find((s) => s.codec_type === 'video');
+      audioStream = streams.find((s) => s.codec_type === 'audio');
+      formatBitrate = Number(parsed?.format?.bit_rate || 0);
+      durationSec = Number(parsed?.format?.duration || 0);
+      probeSucceeded = true;
+    } catch (probeErr: any) {
+      if (probeErr?.code !== 'ENOENT') {
+        throw new Error('The selected video file appears corrupted or cannot be read. Please export or re-save it as MP4 or MOV and try again.');
+      }
     }
   }
 
@@ -845,134 +908,136 @@ async function optimizeVideoFileForWebPlayback(
     (durationSec > 0 ? Math.round((inputSize * 8) / durationSec) : 0);
 
   const isWebResolution = shortEdge === 0 || shortEdge <= 1080;
-  const isWebBitrate = estimatedBitrate === 0 || estimatedBitrate <= 3_500_000;
+  const isWebBitrate = estimatedBitrate === 0 || estimatedBitrate <= 2_500_000;
   const isWebFps = fps <= 32;
   const isCompatibleH264 =
     vCodec === 'h264' && (pixFmt === 'yuv420p' || pixFmt === 'yuvj420p' || pixFmt === '');
   const isCompatibleAudio = !audioStream || aCodec === 'aac' || aCodec === 'mp3';
 
-  try {
-    if (probeSucceeded && isCompatibleH264 && isWebResolution && isWebBitrate && isWebFps && isCompatibleAudio) {
-      // Lossless remux with moov faststart (instant start, preserves 100% quality)
-      await execFileAsync(
-        'ffmpeg',
-        [
+  if (ffmpegBin) {
+    try {
+      if (probeSucceeded && isCompatibleH264 && isWebResolution && isWebBitrate && isWebFps && isCompatibleAudio) {
+        // Lossless remux with moov faststart (instant start, preserves 100% quality)
+        await execFileAsync(
+          ffmpegBin,
+          [
+            '-y',
+            '-i', tempInputPath,
+            '-map', '0:v:0',
+            '-map', '0:a:0?',
+            '-c', 'copy',
+            '-movflags', '+faststart',
+            tempOutputPath
+          ],
+          { timeout: 120000, maxBuffer: 10 * 1024 * 1024 }
+        );
+        if (fs.existsSync(tempOutputPath) && fs.statSync(tempOutputPath).size > 0) {
+          const posterOk = await generateVideoPosterFile(tempOutputPath, tempPosterPath);
+          return {
+            outputPath: tempOutputPath,
+            posterPath: posterOk ? tempPosterPath : null,
+            ext: 'mp4',
+            mimeType: 'video/mp4',
+            size: fs.statSync(tempOutputPath).size,
+            transcoded: false,
+            cleanupPaths
+          };
+        }
+      } else if (probeSucceeded && isCompatibleH264 && isWebResolution && isWebBitrate && isWebFps && !isCompatibleAudio) {
+        // Lossless video copy + convert audio (e.g. PCM/ALAC/Spatial from iPhone MOV) to stereo AAC
+        await execFileAsync(
+          ffmpegBin,
+          [
+            '-y',
+            '-i', tempInputPath,
+            '-map', '0:v:0',
+            '-map', '0:a:0?',
+            '-c:v', 'copy',
+            '-c:a', 'aac',
+            '-b:a', '128k',
+            '-ac', '2',
+            '-movflags', '+faststart',
+            tempOutputPath
+          ],
+          { timeout: 180000, maxBuffer: 10 * 1024 * 1024 }
+        );
+        if (fs.existsSync(tempOutputPath) && fs.statSync(tempOutputPath).size > 0) {
+          const posterOk = await generateVideoPosterFile(tempOutputPath, tempPosterPath);
+          return {
+            outputPath: tempOutputPath,
+            posterPath: posterOk ? tempPosterPath : null,
+            ext: 'mp4',
+            mimeType: 'video/mp4',
+            size: fs.statSync(tempOutputPath).size,
+            transcoded: true,
+            cleanupPaths
+          };
+        }
+      } else if (probeSucceeded || safeExtHint !== 'mp4') {
+        // Intelligent fast-start H.264/AAC compression:
+        // - Handles iPhone HEVC/HDR MOV, 10Mbps+ MOV with Apple Spatial Audio (apac), 4K MP4, 60fps, WebM, etc.
+        // - Caps short edge at 1080p, peak bitrate at 2.0 Mbps (smooth mobile 4G streaming),
+        //   forces 2s keyframes (-g 48) and +faststart so playback starts immediately without black delay.
+        const vfFilter =
+          "scale='if(gt(min(iw,ih),1080),if(lt(iw,ih),1080,-2),trunc(iw/2)*2)':'if(gt(min(iw,ih),1080),if(lt(iw,ih),-2,1080),trunc(ih/2)*2)'";
+        const ffmpegArgs = [
           '-y',
           '-i', tempInputPath,
           '-map', '0:v:0',
           '-map', '0:a:0?',
-          '-c', 'copy',
-          '-movflags', '+faststart',
-          tempOutputPath
-        ],
-        { timeout: 120000, maxBuffer: 10 * 1024 * 1024 }
-      );
-      if (fs.existsSync(tempOutputPath) && fs.statSync(tempOutputPath).size > 0) {
-        const posterOk = await generateVideoPosterFile(tempOutputPath, tempPosterPath);
-        return {
-          outputPath: tempOutputPath,
-          posterPath: posterOk ? tempPosterPath : null,
-          ext: 'mp4',
-          mimeType: 'video/mp4',
-          size: fs.statSync(tempOutputPath).size,
-          transcoded: false,
-          cleanupPaths
-        };
-      }
-    } else if (probeSucceeded && isCompatibleH264 && isWebResolution && isWebBitrate && isWebFps && !isCompatibleAudio) {
-      // Lossless video copy + convert audio (e.g. PCM/ALAC from iPhone MOV) to AAC
-      await execFileAsync(
-        'ffmpeg',
-        [
-          '-y',
-          '-i', tempInputPath,
-          '-map', '0:v:0',
-          '-map', '0:a:0?',
-          '-c:v', 'copy',
+          '-c:v', 'libx264',
+          '-crf', '23',
+          '-preset', 'veryfast',
+          '-maxrate', '2000k',
+          '-bufsize', '4000k',
+          '-g', '48',
+          '-keyint_min', '48',
+          '-sc_threshold', '0',
+          '-pix_fmt', 'yuv420p',
+          '-profile:v', 'high',
+          '-level:v', '4.1',
+          '-vf', vfFilter,
+          ...(fps > 32 ? ['-r', '30'] : []),
           '-c:a', 'aac',
           '-b:a', '128k',
           '-ac', '2',
           '-movflags', '+faststart',
           tempOutputPath
-        ],
-        { timeout: 180000, maxBuffer: 10 * 1024 * 1024 }
-      );
-      if (fs.existsSync(tempOutputPath) && fs.statSync(tempOutputPath).size > 0) {
-        const posterOk = await generateVideoPosterFile(tempOutputPath, tempPosterPath);
-        return {
-          outputPath: tempOutputPath,
-          posterPath: posterOk ? tempPosterPath : null,
-          ext: 'mp4',
-          mimeType: 'video/mp4',
-          size: fs.statSync(tempOutputPath).size,
-          transcoded: true,
-          cleanupPaths
-        };
-      }
-    } else if (probeSucceeded) {
-      // Intelligent fast-start H.264/AAC compression:
-      // - Handles iPhone HEVC/HDR MOV, 4K high-bitrate MP4, 60fps clips, WebM VP8/VP9, etc.
-      // - Caps short edge at 1080p, peak bitrate at 2.5 Mbps (smooth mobile 4G streaming),
-      //   forces 2s keyframes (-g 48) and +faststart so playback starts immediately without black delay.
-      const vfFilter =
-        "scale='if(gt(min(iw,ih),1080),if(lt(iw,ih),1080,-2),trunc(iw/2)*2)':'if(gt(min(iw,ih),1080),if(lt(iw,ih),-2,1080),trunc(ih/2)*2)'";
-      const ffmpegArgs = [
-        '-y',
-        '-i', tempInputPath,
-        '-map', '0:v:0',
-        '-map', '0:a:0?',
-        '-c:v', 'libx264',
-        '-crf', '22',
-        '-preset', 'veryfast',
-        '-maxrate', '2500k',
-        '-bufsize', '5000k',
-        '-g', '48',
-        '-keyint_min', '48',
-        '-sc_threshold', '0',
-        '-pix_fmt', 'yuv420p',
-        '-profile:v', 'high',
-        '-level:v', '4.1',
-        '-vf', vfFilter,
-        ...(fps > 32 ? ['-r', '30'] : []),
-        '-c:a', 'aac',
-        '-b:a', '128k',
-        '-ac', '2',
-        '-movflags', '+faststart',
-        tempOutputPath
-      ];
+        ];
 
-      await execFileAsync('ffmpeg', ffmpegArgs, {
-        timeout: 480000,
-        maxBuffer: 10 * 1024 * 1024
-      });
-      if (fs.existsSync(tempOutputPath) && fs.statSync(tempOutputPath).size > 0) {
-        const posterOk = await generateVideoPosterFile(tempOutputPath, tempPosterPath);
-        return {
-          outputPath: tempOutputPath,
-          posterPath: posterOk ? tempPosterPath : null,
-          ext: 'mp4',
-          mimeType: 'video/mp4',
-          size: fs.statSync(tempOutputPath).size,
-          transcoded: true,
-          cleanupPaths
-        };
+        await execFileAsync(ffmpegBin, ffmpegArgs, {
+          timeout: 480000,
+          maxBuffer: 10 * 1024 * 1024
+        });
+        if (fs.existsSync(tempOutputPath) && fs.statSync(tempOutputPath).size > 0) {
+          const posterOk = await generateVideoPosterFile(tempOutputPath, tempPosterPath);
+          return {
+            outputPath: tempOutputPath,
+            posterPath: posterOk ? tempPosterPath : null,
+            ext: 'mp4',
+            mimeType: 'video/mp4',
+            size: fs.statSync(tempOutputPath).size,
+            transcoded: true,
+            cleanupPaths
+          };
+        }
       }
-    }
-  } catch (ffmpegErr: any) {
-    if (ffmpegErr?.code !== 'ENOENT') {
-      if (safeExtHint === 'mp4' && isCompatibleH264) {
-        const posterOk = await generateVideoPosterFile(tempInputPath, tempPosterPath);
-        return {
-          outputPath: tempInputPath,
-          posterPath: posterOk ? tempPosterPath : null,
-          ext: 'mp4',
-          mimeType: 'video/mp4',
-          size: inputSize,
-          transcoded: false,
-          cleanupPaths
-        };
+    } catch (ffmpegErr: any) {
+      if (ffmpegErr?.code !== 'ENOENT') {
+        if (safeExtHint === 'mp4' && isCompatibleH264) {
+          const posterOk = await generateVideoPosterFile(tempInputPath, tempPosterPath);
+          return {
+            outputPath: tempInputPath,
+            posterPath: posterOk ? tempPosterPath : null,
+            ext: 'mp4',
+            mimeType: 'video/mp4',
+            size: inputSize,
+            transcoded: false,
+            cleanupPaths
+          };
+        }
+        throw new Error('Could not convert this video for cross-device web playback. Please verify the file is a valid video and try again.');
       }
-      throw new Error('Could not convert this video for cross-device web playback. Please verify the file is a valid video and try again.');
     }
   }
 
@@ -991,6 +1056,107 @@ async function optimizeVideoFileForWebPlayback(
     transcoded: false,
     cleanupPaths
   };
+}
+
+let legacyVideoSweepRunning = false;
+async function optimizeExistingLegacyVideos(): Promise<void> {
+  if (legacyVideoSweepRunning) return;
+  legacyVideoSweepRunning = true;
+  try {
+    const ffmpegBin = await resolveMediaBinary('ffmpeg');
+    if (!ffmpegBin) return;
+
+    const files = new Set<string>();
+    try {
+      for (const f of fs.readdirSync(DATA_UPLOADS_DIR)) files.add(f);
+    } catch {}
+    try {
+      for (const f of fs.readdirSync(UPLOADS_DIR)) files.add(f);
+    } catch {}
+
+    const mediaStore = readMediaStore();
+    const distUploadsDir = path.join(process.cwd(), 'dist', 'uploads');
+    let storeModified = false;
+
+    for (const file of files) {
+      const extMatch = file.match(/^([a-zA-Z0-9._-]+)\.(mov|m4v|webm|3gp|mp4)$/i);
+      if (!extMatch) continue;
+      const base = extMatch[1];
+      const ext = extMatch[2].toLowerCase();
+
+      const dataSrc = path.join(DATA_UPLOADS_DIR, file);
+      const publicSrc = path.join(UPLOADS_DIR, file);
+      const srcPath = fs.existsSync(dataSrc) ? dataSrc : (fs.existsSync(publicSrc) ? publicSrc : null);
+      if (!srcPath) continue;
+
+      // 1. Ensure companion .mp4 exists for any legacy .mov/.m4v/.webm/.3gp
+      const mp4Name = `${base}.mp4`;
+      const mp4DataPath = path.join(DATA_UPLOADS_DIR, mp4Name);
+      const mp4PublicPath = path.join(UPLOADS_DIR, mp4Name);
+
+      if (ext !== 'mp4' && !fs.existsSync(mp4DataPath) && !fs.existsSync(mp4PublicPath)) {
+        try {
+          const optimized = await optimizeVideoFileForWebPlayback(srcPath, ext);
+          try {
+            if (optimized.outputPath && fs.existsSync(optimized.outputPath) && optimized.ext === 'mp4') {
+              fs.copyFileSync(optimized.outputPath, mp4DataPath);
+              try { fs.copyFileSync(mp4DataPath, mp4PublicPath); } catch {}
+              if (fs.existsSync(distUploadsDir)) {
+                try { fs.copyFileSync(mp4DataPath, path.join(distUploadsDir, mp4Name)); } catch {}
+              }
+              mediaStore[mp4Name] = {
+                filename: mp4Name,
+                contentType: 'video/mp4',
+                size: fs.statSync(mp4DataPath).size,
+                createdAt: new Date().toISOString(),
+                originalName: mp4Name
+              };
+              storeModified = true;
+            }
+          } finally {
+            for (const p of optimized.cleanupPaths) {
+              try { if (p && p !== srcPath && fs.existsSync(p)) fs.unlinkSync(p); } catch {}
+            }
+          }
+        } catch (err) {
+          console.error(`Legacy video optimization skipped for ${file}:`, err);
+        }
+      }
+
+      // 2. Ensure companion .poster.jpg exists for every video
+      const posterName = `${base}.poster.jpg`;
+      const posterDataPath = path.join(DATA_UPLOADS_DIR, posterName);
+      const posterPublicPath = path.join(UPLOADS_DIR, posterName);
+      if (!fs.existsSync(posterDataPath) && !fs.existsSync(posterPublicPath)) {
+        const videoSourceForPoster = fs.existsSync(mp4DataPath) ? mp4DataPath : srcPath;
+        const ok = await generateVideoPosterFile(videoSourceForPoster, posterDataPath);
+        if (ok && fs.existsSync(posterDataPath)) {
+          try { fs.copyFileSync(posterDataPath, posterPublicPath); } catch {}
+          if (fs.existsSync(distUploadsDir)) {
+            try { fs.copyFileSync(posterDataPath, path.join(distUploadsDir, posterName)); } catch {}
+          }
+          const posterBuf = fs.readFileSync(posterDataPath);
+          mediaStore[posterName] = {
+            filename: posterName,
+            contentType: 'image/jpeg',
+            size: posterBuf.length,
+            dataBase64: posterBuf.toString('base64'),
+            createdAt: new Date().toISOString(),
+            originalName: posterName
+          };
+          storeModified = true;
+        }
+      }
+    }
+
+    if (storeModified) {
+      writeMediaStore(mediaStore);
+    }
+  } catch (err) {
+    console.error('Background legacy video optimization failed:', err);
+  } finally {
+    legacyVideoSweepRunning = false;
+  }
 }
 
 // 1. Media Upload Endpoint (Supports JSON base64 images & streamed MP4/MOV/M4V/WebM videos)
@@ -1240,6 +1406,53 @@ app.post(
     }
   }
 );
+
+// Companion fallback poster upload endpoint (used if browser extracts a poster thumbnail directly)
+app.post('/api/upload-poster', requireAdmin, (req, res) => {
+  try {
+    const { videoUrl, image } = req.body || {};
+    if (typeof videoUrl !== 'string' || typeof image !== 'string') {
+      return res.status(400).json({ error: 'Missing videoUrl or poster image' });
+    }
+    const cleanUrl = videoUrl.trim().split('#')[0].split('?')[0];
+    const match = cleanUrl.match(/^\/uploads\/([a-zA-Z0-9_-]+)\.(mp4|m4v|mov|webm|3gp)$/i);
+    if (!match) {
+      return res.status(400).json({ error: 'Invalid target video URL' });
+    }
+
+    const base64Part = image.includes(';base64,') ? image.split(';base64,')[1] : image;
+    const posterBuf = Buffer.from(base64Part.replace(/\s/g, ''), 'base64');
+    if (posterBuf.length < 4 || posterBuf[0] !== 0xff || posterBuf[1] !== 0xd8 || posterBuf[2] !== 0xff) {
+      return res.status(400).json({ error: 'Invalid JPEG poster data' });
+    }
+
+    const posterFilename = `${match[1]}.poster.jpg`;
+    const posterDataPath = path.join(DATA_UPLOADS_DIR, posterFilename);
+    const posterPublicPath = path.join(UPLOADS_DIR, posterFilename);
+    const distUploadsDir = path.join(process.cwd(), 'dist', 'uploads');
+
+    fs.writeFileSync(posterDataPath, posterBuf);
+    try { fs.writeFileSync(posterPublicPath, posterBuf); } catch {}
+    if (fs.existsSync(distUploadsDir)) {
+      try { fs.writeFileSync(path.join(distUploadsDir, posterFilename), posterBuf); } catch {}
+    }
+
+    const mediaStore = readMediaStore();
+    mediaStore[posterFilename] = {
+      filename: posterFilename,
+      contentType: 'image/jpeg',
+      size: posterBuf.length,
+      dataBase64: posterBuf.toString('base64'),
+      createdAt: new Date().toISOString(),
+      originalName: posterFilename
+    };
+    writeMediaStore(mediaStore);
+
+    return res.json({ success: true, posterUrl: `/uploads/${posterFilename}` });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to save poster' });
+  }
+});
 
 // 2. Homepage Content
 app.get('/api/homepage', (req, res) => {
@@ -2244,6 +2457,9 @@ async function startServer() {
 
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`SOFYRA Full-Stack Server running at http://0.0.0.0:${PORT}`);
+    setImmediate(() => {
+      optimizeExistingLegacyVideos().catch(() => {});
+    });
   });
 
   server.requestTimeout = 600000;

@@ -129,6 +129,67 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
     });
   };
 
+  const extractPosterDataUrlFromVideo = (file: File): Promise<string | null> => {
+    return new Promise((resolve) => {
+      const objectUrl = URL.createObjectURL(file);
+      const vid = document.createElement('video');
+      let finished = false;
+      const cleanup = () => {
+        if (finished) return;
+        finished = true;
+        URL.revokeObjectURL(objectUrl);
+        vid.removeAttribute('src');
+        vid.load();
+      };
+      const timer = window.setTimeout(() => {
+        cleanup();
+        resolve(null);
+      }, 4000);
+
+      vid.muted = true;
+      vid.playsInline = true;
+      vid.preload = 'auto';
+
+      const captureFrame = () => {
+        window.clearTimeout(timer);
+        try {
+          if (vid.videoWidth > 0 && vid.videoHeight > 0) {
+            const maxW = 900;
+            const scale = vid.videoWidth > maxW ? maxW / vid.videoWidth : 1;
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(2, Math.round(vid.videoWidth * scale));
+            canvas.height = Math.max(2, Math.round(vid.videoHeight * scale));
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+              const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+              cleanup();
+              resolve(dataUrl.startsWith('data:image/jpeg') ? dataUrl : null);
+              return;
+            }
+          }
+        } catch {}
+        cleanup();
+        resolve(null);
+      };
+
+      vid.onloadeddata = () => {
+        if (vid.duration && vid.duration > 0.2) {
+          vid.currentTime = 0.15;
+        } else {
+          captureFrame();
+        }
+      };
+      vid.onseeked = captureFrame;
+      vid.onerror = () => {
+        window.clearTimeout(timer);
+        cleanup();
+        resolve(null);
+      };
+      vid.src = objectUrl;
+    });
+  };
+
   // Upload image or video (MP4, MOV, M4V, WebM) file to server and retrieve permanent persistent URL
   const processAndUploadFile = async (
     file: File,
@@ -147,6 +208,12 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
 
       const uploadRes = await apiClient.uploadVideo(file, file.name, onVideoProgress);
       if (uploadRes.success && uploadRes.url) {
+        if (!uploadRes.posterUrl) {
+          const posterDataUrl = await extractPosterDataUrlFromVideo(file);
+          if (posterDataUrl) {
+            await apiClient.uploadVideoPoster(uploadRes.url, posterDataUrl);
+          }
+        }
         return { url: uploadRes.url, type: 'video' };
       }
       throw new Error(uploadRes.error || `Video upload failed for ${file.name}`);
