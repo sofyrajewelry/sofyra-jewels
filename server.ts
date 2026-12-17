@@ -2442,6 +2442,32 @@ app.post('/api/auth/reset-password', (req, res) => {
 // ---------------------------------------------------------------------------
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
+    app.use((req, res, next) => {
+      if (
+        req.method === 'GET' &&
+        !req.path.startsWith('/api/') &&
+        !req.path.startsWith('/uploads/') &&
+        !req.path.startsWith('/node_modules/.vite/deps/')
+      ) {
+        delete req.headers['if-none-match'];
+        delete req.headers['if-modified-since'];
+        const origSetHeader = res.setHeader.bind(res);
+        res.setHeader = ((name: string, value: number | string | readonly string[]) => {
+          if (name.toLowerCase() === 'cache-control') {
+            return origSetHeader(name, 'no-store, no-cache, must-revalidate');
+          }
+          if (name.toLowerCase() === 'etag') {
+            return res;
+          }
+          return origSetHeader(name, value);
+        }) as typeof res.setHeader;
+        origSetHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        origSetHeader('Pragma', 'no-cache');
+        origSetHeader('Expires', '0');
+      }
+      next();
+    });
+
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

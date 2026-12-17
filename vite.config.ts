@@ -10,11 +10,29 @@ export default defineConfig(() => {
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
+      dedupe: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'],
     },
     esbuild: {
       target: 'es2022',
     },
     optimizeDeps: {
+      entries: ['index.html', 'src/main.tsx'],
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'lucide-react',
+        'motion/react',
+      ],
+      exclude: [
+        'nodemailer',
+        'ffmpeg-static',
+        'ffprobe-static',
+        'express',
+        'dotenv',
+      ],
       esbuildOptions: {
         target: 'es2022',
       },
