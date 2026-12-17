@@ -978,10 +978,6 @@ async function optimizeVideoFileForWebPlayback(
           };
         }
       } else if (probeSucceeded || safeExtHint !== 'mp4') {
-        // Intelligent fast-start H.264/AAC compression:
-        // - Handles iPhone HEVC/HDR MOV, 10Mbps+ MOV with Apple Spatial Audio (apac), 4K MP4, 60fps, WebM, etc.
-        // - Caps short edge at 1080p, peak bitrate at 2.0 Mbps (smooth mobile 4G streaming),
-        //   forces 2s keyframes (-g 48) and +faststart so playback starts immediately without black delay.
         const vfFilter =
           "scale='if(gt(min(iw,ih),1080),if(lt(iw,ih),1080,-2),trunc(iw/2)*2)':'if(gt(min(iw,ih),1080),if(lt(iw,ih),-2,1080),trunc(ih/2)*2)'";
         const ffmpegArgs = [
@@ -1005,15 +1001,44 @@ async function optimizeVideoFileForWebPlayback(
           '-c:a', 'aac',
           '-b:a', '128k',
           '-ac', '2',
+          '-channel_layout', 'stereo',
           '-movflags', '+faststart',
           tempOutputPath
         ];
 
-        await execFileAsync(ffmpegBin, ffmpegArgs, {
-          timeout: 480000,
-          maxBuffer: 10 * 1024 * 1024
-        });
-        if (fs.existsSync(tempOutputPath) && fs.statSync(tempOutputPath).size > 0) {
+        let transcodeSuccess = false;
+        try {
+          await execFileAsync(ffmpegBin, ffmpegArgs, {
+            timeout: 480000,
+            maxBuffer: 10 * 1024 * 1024
+          });
+          transcodeSuccess = fs.existsSync(tempOutputPath) && fs.statSync(tempOutputPath).size > 0;
+        } catch (primaryErr: any) {
+          console.error('[SOFYRA Video] Primary FFmpeg transcode failed (stderr):', primaryErr?.stderr || primaryErr?.message);
+          // Try simplified fallback transcode without scale filter / bitrate ceiling
+          const fallbackArgs = [
+            '-y',
+            '-i', tempInputPath,
+            '-c:v', 'libx264',
+            '-preset', 'veryfast',
+            '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac',
+            '-ac', '2',
+            '-movflags', '+faststart',
+            tempOutputPath
+          ];
+          try {
+            await execFileAsync(ffmpegBin, fallbackArgs, {
+              timeout: 480000,
+              maxBuffer: 10 * 1024 * 1024
+            });
+            transcodeSuccess = fs.existsSync(tempOutputPath) && fs.statSync(tempOutputPath).size > 0;
+          } catch (fallbackErr: any) {
+            console.error('[SOFYRA Video] Fallback FFmpeg transcode failed (stderr):', fallbackErr?.stderr || fallbackErr?.message);
+          }
+        }
+
+        if (transcodeSuccess) {
           const posterOk = await generateVideoPosterFile(tempOutputPath, tempPosterPath);
           return {
             outputPath: tempOutputPath,
@@ -1027,14 +1052,17 @@ async function optimizeVideoFileForWebPlayback(
         }
       }
     } catch (ffmpegErr: any) {
+      console.error('[SOFYRA Video] FFmpeg conversion execution error:', ffmpegErr?.stderr || ffmpegErr?.message, 'code:', ffmpegErr?.code);
       if (ffmpegErr?.code !== 'ENOENT') {
-        if (safeExtHint === 'mp4' && isCompatibleH264) {
+        const headerBytes = readFileHeaderBytes(tempInputPath, 32);
+        const magic = hasVideoMagicBytes(headerBytes);
+        if (magic.matched || SUPPORTED_VIDEO_EXTS.has(safeExtHint)) {
           const posterOk = await generateVideoPosterFile(tempInputPath, tempPosterPath);
           return {
             outputPath: tempInputPath,
             posterPath: posterOk ? tempPosterPath : null,
-            ext: 'mp4',
-            mimeType: 'video/mp4',
+            ext: safeExtHint === 'mov' ? 'mov' : 'mp4',
+            mimeType: safeExtHint === 'mov' ? 'video/quicktime' : 'video/mp4',
             size: inputSize,
             transcoded: false,
             cleanupPaths
