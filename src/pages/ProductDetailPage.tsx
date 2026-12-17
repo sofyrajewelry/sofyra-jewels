@@ -29,9 +29,37 @@ import {
   Pause,
   Volume2,
   VolumeX,
-  AlertTriangle
+  AlertTriangle,
+  Loader2
 } from 'lucide-react';
-import { isVideoUrl } from '../utils/media';
+import { isVideoUrl, getVideoPosterUrl } from '../utils/media';
+
+const VideoThumbnailMedia: React.FC<{ mediaUrl: string; alt: string }> = ({ mediaUrl, alt }) => {
+  const posterUrl = getVideoPosterUrl(mediaUrl);
+  const [posterFailed, setPosterFailed] = useState(false);
+
+  if (posterUrl && !posterFailed) {
+    return (
+      <img
+        src={posterUrl}
+        alt={alt}
+        loading="lazy"
+        onError={() => setPosterFailed(true)}
+        className="w-full h-full object-cover pointer-events-none"
+      />
+    );
+  }
+
+  return (
+    <video
+      src={`${mediaUrl}#t=0.1`}
+      preload="metadata"
+      muted
+      playsInline
+      className="w-full h-full object-cover bg-stone-200 pointer-events-none"
+    />
+  );
+};
 
 interface ProductDetailPageProps {
   product: Product;
@@ -61,6 +89,9 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   const [showStickyBar, setShowStickyBar] = useState(false);
   const [isZoomOpen, setIsZoomOpen] = useState(false);
   const [isVideoPlaying, setIsVideoPlaying] = useState(false);
+  const [isVideoBuffering, setIsVideoBuffering] = useState(false);
+  const [hasVideoLoadedFrame, setHasVideoLoadedFrame] = useState(false);
+  const [videoPlaybackError, setVideoPlaybackError] = useState<string | null>(null);
   const [isVideoMuted, setIsVideoMuted] = useState(false);
   const [isAddedFeedback, setIsAddedFeedback] = useState(false);
 
@@ -106,6 +137,10 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
     const vid = videoRef.current;
     if (!vid) return;
     if (vid.paused) {
+      setVideoPlaybackError(null);
+      if (vid.readyState < 3) {
+        setIsVideoBuffering(true);
+      }
       try {
         await vid.play();
         setIsVideoPlaying(true);
@@ -116,11 +151,14 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
         try {
           await vid.play();
           setIsVideoPlaying(true);
-        } catch {}
+        } catch {
+          setIsVideoBuffering(false);
+        }
       }
     } else {
       vid.pause();
       setIsVideoPlaying(false);
+      setIsVideoBuffering(false);
     }
   };
 
@@ -158,9 +196,12 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
     touchEndY.current = null;
   };
 
-  // Pause video when switching slides
+  // Pause video & reset buffering state when switching slides
   useEffect(() => {
     setIsVideoPlaying(false);
+    setIsVideoBuffering(false);
+    setHasVideoLoadedFrame(false);
+    setVideoPlaybackError(null);
     if (videoRef.current && !videoRef.current.paused) {
       videoRef.current.pause();
     }
@@ -452,14 +493,11 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
                     >
                       {isVideoThumb ? (
                         <>
-                          <video
-                            src={`${mediaUrl}#t=0.1`}
-                            preload="metadata"
-                            muted
-                            playsInline
-                            className="w-full h-full object-cover bg-stone-900 pointer-events-none"
+                          <VideoThumbnailMedia
+                            mediaUrl={mediaUrl}
+                            alt={`${product.name} video preview ${idx + 1}`}
                           />
-                          <span className="absolute inset-0 flex items-center justify-center bg-black/25 pointer-events-none">
+                          <span className="absolute inset-0 flex items-center justify-center bg-black/20 pointer-events-none">
                             <span className="w-7 h-7 rounded-full bg-black/80 text-white flex items-center justify-center shadow-sm border border-white/30">
                               <Play className="w-3.5 h-3.5 fill-white ml-0.5" />
                             </span>
@@ -492,30 +530,91 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
                 >
                   {isActiveVideo ? (
                     <>
-                      <video
-                        ref={videoRef}
-                        key={activeMediaUrl}
-                        src={activeMediaUrl}
-                        preload="metadata"
-                        playsInline
-                        loop
-                        muted={isVideoMuted}
-                        onPlay={() => setIsVideoPlaying(true)}
-                        onPause={() => setIsVideoPlaying(false)}
-                        onEnded={() => setIsVideoPlaying(false)}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (didSwipeRef.current) {
-                            didSwipeRef.current = false;
-                            return;
-                          }
-                          toggleVideoPlay();
-                        }}
-                        className="w-full h-full object-cover object-center bg-black cursor-pointer"
-                      />
+                      {(() => {
+                        const activePosterUrl = getVideoPosterUrl(activeMediaUrl);
+                        return (
+                          <>
+                            {activePosterUrl && !hasVideoLoadedFrame && (
+                              <img
+                                src={activePosterUrl}
+                                alt={product.name}
+                                className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none"
+                              />
+                            )}
+                            <video
+                              ref={videoRef}
+                              key={activeMediaUrl}
+                              src={activeMediaUrl}
+                              poster={activePosterUrl}
+                              preload="metadata"
+                              playsInline
+                              loop
+                              muted={isVideoMuted}
+                              onLoadedData={() => {
+                                setHasVideoLoadedFrame(true);
+                                setIsVideoBuffering(false);
+                              }}
+                              onCanPlay={() => setIsVideoBuffering(false)}
+                              onWaiting={() => setIsVideoBuffering(true)}
+                              onPlaying={() => {
+                                setIsVideoPlaying(true);
+                                setIsVideoBuffering(false);
+                                setHasVideoLoadedFrame(true);
+                              }}
+                              onPause={() => {
+                                setIsVideoPlaying(false);
+                                setIsVideoBuffering(false);
+                              }}
+                              onEnded={() => {
+                                setIsVideoPlaying(false);
+                                setIsVideoBuffering(false);
+                              }}
+                              onError={() => {
+                                setIsVideoBuffering(false);
+                                setIsVideoPlaying(false);
+                                setVideoPlaybackError('Video could not be loaded. Tap to retry.');
+                              }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (didSwipeRef.current) {
+                                  didSwipeRef.current = false;
+                                  return;
+                                }
+                                toggleVideoPlay();
+                              }}
+                              className="relative z-[1] w-full h-full object-cover object-center bg-transparent cursor-pointer"
+                            />
+                          </>
+                        );
+                      })()}
+
+                      {/* Buffering Indicator while mobile stream starts */}
+                      {isVideoBuffering && (
+                        <div className="absolute inset-0 flex items-center justify-center bg-black/15 pointer-events-none z-15">
+                          <span className="w-12 h-12 rounded-full bg-black/75 backdrop-blur-xs border border-white/30 text-white flex items-center justify-center shadow-lg">
+                            <Loader2 className="w-5 h-5 animate-spin" />
+                          </span>
+                        </div>
+                      )}
 
                       {/* Clear Play / Pause Tap Overlay */}
-                      {!isVideoPlaying ? (
+                      {videoPlaybackError ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setVideoPlaybackError(null);
+                            if (videoRef.current) {
+                              videoRef.current.load();
+                            }
+                            toggleVideoPlay();
+                          }}
+                          className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/45 text-white text-xs tracking-wider uppercase cursor-pointer z-10 px-4 text-center"
+                        >
+                          <Play className="w-7 h-7 fill-white" />
+                          <span>{videoPlaybackError}</span>
+                        </button>
+                      ) : !isVideoPlaying && !isVideoBuffering ? (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -523,13 +622,13 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
                             toggleVideoPlay();
                           }}
                           aria-label="Play product video"
-                          className="absolute inset-0 flex items-center justify-center bg-black/20 hover:bg-black/30 transition-colors cursor-pointer z-10"
+                          className="absolute inset-0 flex items-center justify-center bg-black/15 hover:bg-black/25 transition-colors cursor-pointer z-10"
                         >
                           <span className="w-16 h-16 rounded-full bg-black/80 backdrop-blur-xs border border-white/40 text-white flex items-center justify-center shadow-lg hover:scale-105 transition-transform">
                             <Play className="w-7 h-7 fill-white ml-1" />
                           </span>
                         </button>
-                      ) : (
+                      ) : isVideoPlaying ? (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -542,7 +641,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
                           <Pause className="w-3 h-3 fill-white" />
                           <span>Pause</span>
                         </button>
-                      )}
+                      ) : null}
 
                       {/* Mute / Unmute Toggle */}
                       <button
@@ -1242,11 +1341,13 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
                 return (
                   <video
                     src={modalMediaUrl}
+                    poster={getVideoPosterUrl(modalMediaUrl)}
                     controls
                     autoPlay
+                    preload="metadata"
                     playsInline
                     muted={isVideoMuted}
-                    className="w-full max-h-[85vh] object-contain bg-black"
+                    className="w-full max-h-[85vh] object-contain bg-stone-950"
                   />
                 );
               }

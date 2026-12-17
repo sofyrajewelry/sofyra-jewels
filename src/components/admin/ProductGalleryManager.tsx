@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Upload, Trash2, ArrowLeft, ArrowRight, Star, Link as LinkIcon, AlertCircle, RefreshCw, Check, Video, Film } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
-import { isVideoUrl, getPrimaryProductImage, isSafeMediaUrl } from '../../utils/media';
+import { isVideoUrl, getPrimaryProductImage, isSafeMediaUrl, getVideoPosterUrl } from '../../utils/media';
 
 interface ProductGalleryManagerProps {
   images: string[];
@@ -10,15 +10,16 @@ interface ProductGalleryManagerProps {
   onUploadingChange?: (uploading: boolean) => void;
 }
 
-const MAX_VIDEO_SIZE_BYTES = 150 * 1024 * 1024; // 150MB
+const MAX_VIDEO_SIZE_BYTES = 1024 * 1024 * 1024; // 1GB streaming support (never reject longer clips)
 const SUPPORTED_VIDEO_MIME_TYPES = new Set([
   'video/mp4',
   'video/quicktime',
   'video/x-m4v',
   'video/m4v',
-  'video/webm'
+  'video/webm',
+  'video/3gpp'
 ]);
-const SUPPORTED_VIDEO_EXT_REGEX = /\.(mp4|mov|m4v|webm)$/i;
+const SUPPORTED_VIDEO_EXT_REGEX = /\.(mp4|mov|m4v|webm|3gp)$/i;
 
 export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
   images,
@@ -141,8 +142,7 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
         throw new Error(`"${file.name}" appears to be empty (0 bytes). If it is stored in iCloud, please download it first and try again.`);
       }
       if (file.size > MAX_VIDEO_SIZE_BYTES) {
-        const sizeMb = Math.round(file.size / (1024 * 1024));
-        throw new Error(`"${file.name}" (${sizeMb}MB) exceeds the 150MB video limit. Please trim or compress it first.`);
+        throw new Error(`"${file.name}" exceeds the 1GB maximum video upload limit.`);
       }
 
       const uploadRes = await apiClient.uploadVideo(file, file.name, onVideoProgress);
@@ -630,11 +630,12 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
                     {isVideo ? (
                       <video
                         src={mediaUrl}
+                        poster={getVideoPosterUrl(mediaUrl)}
                         controls
                         preload="metadata"
                         playsInline
                         muted
-                        className="w-full h-full object-cover bg-black"
+                        className="w-full h-full object-cover bg-stone-900"
                       />
                     ) : (
                       <img

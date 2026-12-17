@@ -3,7 +3,20 @@ export function isVideoUrl(url?: string | null): boolean {
   const trimmed = url.trim().toLowerCase();
   if (trimmed.startsWith('data:video/')) return true;
   const withoutQueryOrHash = trimmed.split('#')[0].split('?')[0];
-  return /\.(mp4|m4v|webm|mov)$/i.test(withoutQueryOrHash);
+  return /\.(mp4|m4v|webm|mov|3gp)$/i.test(withoutQueryOrHash);
+}
+
+export function getVideoPosterUrl(url?: string | null): string | undefined {
+  if (!url || typeof url !== 'string') return undefined;
+  const trimmed = url.trim();
+  const withoutQueryOrHash = trimmed.split('#')[0].split('?')[0];
+  if (
+    (withoutQueryOrHash.startsWith('/uploads/') || withoutQueryOrHash.startsWith('/api/images/')) &&
+    /\.(mp4|m4v|webm|mov|3gp)$/i.test(withoutQueryOrHash)
+  ) {
+    return withoutQueryOrHash.replace(/\.(mp4|m4v|webm|mov|3gp)$/i, '.poster.jpg');
+  }
+  return undefined;
 }
 
 export function isImageUrl(url?: string | null): boolean {

@@ -76,13 +76,14 @@ export const apiClient = {
     file: File | Blob,
     filename?: string,
     onProgress?: (percent: number, stage?: 'uploading' | 'processing') => void
-  ): Promise<{ success: boolean; url?: string; error?: string }> {
+  ): Promise<{ success: boolean; url?: string; posterUrl?: string; error?: string }> {
     try {
       const inferVideoContentType = (name: string, blobType: string): string => {
         const lowerName = name.toLowerCase();
         if (lowerName.endsWith('.mov') || blobType === 'video/quicktime') return 'video/quicktime';
         if (lowerName.endsWith('.m4v') || blobType === 'video/x-m4v' || blobType === 'video/m4v') return 'video/x-m4v';
         if (lowerName.endsWith('.webm') || blobType === 'video/webm') return 'video/webm';
+        if (lowerName.endsWith('.3gp') || blobType === 'video/3gpp') return 'video/3gpp';
         if (lowerName.endsWith('.mp4') || blobType === 'video/mp4') return 'video/mp4';
         if (blobType && blobType.startsWith('video/')) return blobType;
         return 'application/octet-stream';
@@ -94,11 +95,13 @@ export const apiClient = {
         if (rawBlobType === 'video/quicktime') targetName = 'product-video.mov';
         else if (rawBlobType === 'video/webm') targetName = 'product-video.webm';
         else if (rawBlobType === 'video/x-m4v' || rawBlobType === 'video/m4v') targetName = 'product-video.m4v';
+        else if (rawBlobType === 'video/3gpp') targetName = 'product-video.3gp';
         else targetName = 'product-video.mp4';
       } else if (!/\.[a-z0-9]+$/i.test(targetName)) {
         if (rawBlobType === 'video/quicktime') targetName += '.mov';
         else if (rawBlobType === 'video/webm') targetName += '.webm';
         else if (rawBlobType === 'video/x-m4v' || rawBlobType === 'video/m4v') targetName += '.m4v';
+        else if (rawBlobType === 'video/3gpp') targetName += '.3gp';
         else targetName += '.mp4';
       }
 
@@ -107,7 +110,7 @@ export const apiClient = {
       return await new Promise((resolve) => {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', '/api/upload', true);
-        xhr.timeout = 180000;
+        xhr.timeout = 600000;
 
         const authHeaders = getAuthHeader();
         Object.entries(authHeaders).forEach(([k, v]) => {
@@ -132,7 +135,7 @@ export const apiClient = {
           try {
             const data = JSON.parse(xhr.responseText || '{}');
             if (xhr.status >= 200 && xhr.status < 300 && data.url) {
-              resolve({ success: true, url: data.url });
+              resolve({ success: true, url: data.url, posterUrl: data.posterUrl });
             } else {
               const errMsg =
                 data.error ||
@@ -140,7 +143,7 @@ export const apiClient = {
                 (xhr.status === 401
                   ? 'Administrator authentication required'
                   : xhr.status === 413
-                  ? 'Video exceeds the 150MB upload limit. Please trim or compress the video and try again.'
+                  ? 'Video exceeds the maximum server upload limit.'
                   : `Server error (HTTP ${xhr.status})`);
               resolve({ success: false, error: errMsg });
             }
@@ -154,7 +157,7 @@ export const apiClient = {
         };
 
         xhr.ontimeout = () => {
-          resolve({ success: false, error: 'Video upload timed out. Please try a shorter or smaller clip.' });
+          resolve({ success: false, error: 'Video upload timed out. Please check your connection and try again.' });
         };
 
         xhr.send(file);
