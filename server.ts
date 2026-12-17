@@ -891,7 +891,11 @@ async function optimizeVideoFileForWebPlayback(
   }
 
   if (probeSucceeded && !videoStream) {
-    throw new Error('The selected file does not contain a valid video track.');
+    const headerBytes = readFileHeaderBytes(tempInputPath, 32);
+    const magic = hasVideoMagicBytes(headerBytes);
+    if (!magic.matched && !SUPPORTED_VIDEO_EXTS.has(safeExtHint)) {
+      throw new Error('The selected file does not contain a valid video track.');
+    }
   }
 
   const inputSize = fs.statSync(tempInputPath).size;

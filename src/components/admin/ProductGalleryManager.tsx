@@ -61,9 +61,8 @@ export const ProductGalleryManager: React.FC<ProductGalleryManagerProps> = ({
     const lowerName = (file.name || '').toLowerCase();
     const mime = (file.type || '').split(';')[0].trim().toLowerCase();
     if (SUPPORTED_VIDEO_EXT_REGEX.test(lowerName)) return true;
-    if (SUPPORTED_VIDEO_MIME_TYPES.has(mime)) return true;
-    // Some iOS Photos selections omit the file extension when providing video/*
-    if ((!lowerName || !lowerName.includes('.')) && mime.startsWith('video/')) return true;
+    if (SUPPORTED_VIDEO_MIME_TYPES.has(mime) || mime.startsWith('video/')) return true;
+    if (!lowerName || !lowerName.includes('.') || mime === '' || mime === 'application/octet-stream') return true;
     return false;
   };
 
